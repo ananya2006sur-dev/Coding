@@ -14,6 +14,7 @@ import (
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/plugins/inputs"
 	"github.com/influxdata/telegraf/plugins/parsers/csv"
+	"github.com/influxdata/telegraf/plugins/parsers/influx"
 	"github.com/influxdata/telegraf/plugins/parsers/json"
 	"github.com/influxdata/telegraf/testutil"
 )
@@ -305,7 +306,7 @@ func TestCSVNoSkipRows(t *testing.T) {
 	testCSV := `line1,line2,line3
 hello,80,test_name2`
 
-	expectedFields := map[string]interface{}{
+	expectedFields := map[string]any{
 		"line2": int64(80),
 		"line3": "test_name2",
 	}
@@ -376,7 +377,7 @@ garbage,nonsense,2
 line1,line2,line3
 hello,80,test_name2`
 
-	expectedFields := map[string]interface{}{
+	expectedFields := map[string]any{
 		"line2": int64(80),
 		"line3": "test_name2",
 	}
@@ -445,7 +446,7 @@ func TestCSVMultiHeader(t *testing.T) {
 1,2,3
 hello,80,test_name2`
 
-	expectedFields := map[string]interface{}{
+	expectedFields := map[string]any{
 		"line2": int64(80),
 		"line3": "test_name2",
 	}
@@ -731,4 +732,65 @@ func TestPreserveTimestamps(t *testing.T) {
 		info := runMonitor(t, false)
 		require.False(t, info.ModTime().Equal(originalTime), "expected the move time, got the original timestamp")
 	})
+}
+
+func TestMoveFileFailureKeepsSource(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	srcPath := filepath.Join(srcDir, "input.txt")
+	require.NoError(t, os.WriteFile(srcPath, []byte("a b c\n"), 0640))
+
+	// Occupy the destination path with a directory so that creating the
+	// output file fails.
+	require.NoError(t, os.MkdirAll(filepath.Join(dstDir, "input.txt"), 0750))
+
+	monitor := &DirectoryMonitor{
+		Directory: srcDir,
+		Log:       testutil.Logger{},
+	}
+	require.ErrorContains(t, monitor.moveFile(srcPath, dstDir), "opening output file failed")
+	require.FileExists(t, srcPath)
+}
+
+func TestMoveFileFailureUsesErrorDirectory(t *testing.T) {
+	srcDir := t.TempDir()
+	finishedDir := t.TempDir()
+	errorDir := t.TempDir()
+
+	srcPath := filepath.Join(srcDir, "input.txt")
+	require.NoError(t, os.WriteFile(srcPath, []byte("test value=42i\n"), 0640))
+
+	// Occupy the destination path with a directory so that moving the file to
+	// the finished directory fails.
+	require.NoError(t, os.MkdirAll(filepath.Join(finishedDir, "input.txt"), 0750))
+
+	plugin := &DirectoryMonitor{
+		Directory:          srcDir,
+		FinishedDirectory:  finishedDir,
+		ErrorDirectory:     errorDir,
+		MaxBufferedMetrics: defaultMaxBufferedMetrics,
+		FileQueueSize:      defaultFileQueueSize,
+		ParseMethod:        defaultParseMethod,
+		Log:                testutil.Logger{},
+	}
+	plugin.SetParserFunc(func() (telegraf.Parser, error) {
+		parser := &influx.Parser{}
+		err := parser.Init()
+		return parser, err
+	})
+	require.NoError(t, plugin.Init())
+
+	var acc testutil.Accumulator
+	require.NoError(t, plugin.Start(&acc))
+	defer plugin.Stop()
+
+	require.NoError(t, plugin.Gather(&acc))
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(srcPath)
+		return os.IsNotExist(err)
+	}, 3*time.Second, 10*time.Millisecond)
+
+	require.FileExists(t, filepath.Join(errorDir, "input.txt"))
+	require.Equal(t, uint64(1), acc.NMetrics())
 }

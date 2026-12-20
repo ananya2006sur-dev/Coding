@@ -26,7 +26,7 @@ func TestSerialize(t *testing.T) {
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42.0,
 				},
 				time.Unix(0, 0),
@@ -45,7 +45,7 @@ cpu_time_idle{host="example.org"} 42
 					"code":   "400",
 					"method": "post",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_requests_total": 3.0,
 				},
 				time.Unix(0, 0),
@@ -65,7 +65,7 @@ http_requests_total{code="400",method="post"} 3
 					"code":   "400",
 					"method": "post",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_requests_total": 3.0,
 				},
 				time.Unix(0, 0),
@@ -85,7 +85,7 @@ http_requests_total{code="400",method="post"} 3
 					"code":   "400",
 					"method": "post",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_requests_total": 3.0,
 				},
 				time.Unix(0, 0),
@@ -102,7 +102,7 @@ http_requests_total{code="400",method="post"} 3
 			metric: metric.New(
 				"prometheus",
 				map[string]string{},
-				map[string]interface{}{
+				map[string]any{
 					"http_request_duration_seconds_sum":   53423,
 					"http_request_duration_seconds_count": 144320,
 				},
@@ -124,20 +124,15 @@ http_request_duration_seconds_count 144320
 				map[string]string{
 					"le": "0.5",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_request_duration_seconds_bucket": 129389.0,
 				},
 				time.Unix(0, 0),
 				telegraf.Histogram,
 			),
-			expected: []byte(`
-# HELP http_request_duration_seconds Telegraf collected metric
-# TYPE http_request_duration_seconds histogram
-http_request_duration_seconds_bucket{le="0.5"} 129389
-http_request_duration_seconds_bucket{le="+Inf"} 0
-http_request_duration_seconds_sum 0
-http_request_duration_seconds_count 0
-`),
+			// A histogram without count and sum cannot be exported without
+			// inventing values, so nothing is written.
+			expected: []byte(``),
 		},
 		{
 			name: "simple with timestamp",
@@ -149,7 +144,7 @@ http_request_duration_seconds_count 0
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42.0,
 				},
 				time.Unix(1574279268, 0),
@@ -170,7 +165,7 @@ cpu_time_idle{host="example.org"} 42 1574279268000
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42.0,
 				},
 				time.Unix(1574279268, 0),
@@ -190,7 +185,7 @@ cpu_time_idle{host="example.org"} 42
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42,
 				},
 				time.Unix(0, 0),
@@ -211,7 +206,7 @@ cpu_time_idle{host="example.org"} 42
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42.0,
 				},
 				time.Unix(0, 0),
@@ -261,7 +256,7 @@ func TestSerializeBatch(t *testing.T) {
 					map[string]string{
 						"host": "one.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -271,7 +266,7 @@ func TestSerializeBatch(t *testing.T) {
 					map[string]string{
 						"host": "two.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -292,7 +287,7 @@ cpu_time_idle{host="two.example.org"} 42
 					map[string]string{
 						"host": "one.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle":  42.0,
 						"time_guest": 42.0,
 					},
@@ -314,7 +309,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_sum":   53423,
 						"http_request_duration_seconds_count": 144320,
 					},
@@ -324,7 +319,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.05"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 24054.0,
 					},
 					time.Unix(0, 0),
@@ -333,7 +328,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.1"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 33444.0,
 					},
 					time.Unix(0, 0),
@@ -342,7 +337,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.2"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 100392.0,
 					},
 					time.Unix(0, 0),
@@ -351,7 +346,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.5"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 129389.0,
 					},
 					time.Unix(0, 0),
@@ -360,7 +355,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "1.0"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 133988.0,
 					},
 					time.Unix(0, 0),
@@ -369,7 +364,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "+Inf"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 144320.0,
 					},
 					time.Unix(0, 0),
@@ -395,7 +390,7 @@ http_request_duration_seconds_count 144320
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds_sum":   1.7560473e+07,
 						"rpc_duration_seconds_count": 2693,
 					},
@@ -405,7 +400,7 @@ http_request_duration_seconds_count 144320
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.01"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 3102.0,
 					},
 					time.Unix(0, 0),
@@ -414,7 +409,7 @@ http_request_duration_seconds_count 144320
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.05"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 3272.0,
 					},
 					time.Unix(0, 0),
@@ -423,7 +418,7 @@ http_request_duration_seconds_count 144320
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.5"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 4773.0,
 					},
 					time.Unix(0, 0),
@@ -432,7 +427,7 @@ http_request_duration_seconds_count 144320
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.9"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 9001.0,
 					},
 					time.Unix(0, 0),
@@ -441,7 +436,7 @@ http_request_duration_seconds_count 144320
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.99"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 76656.0,
 					},
 					time.Unix(0, 0),
@@ -466,7 +461,7 @@ rpc_duration_seconds_count 2693
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 43.0,
 					},
 					time.Unix(1, 0),
@@ -474,7 +469,7 @@ rpc_duration_seconds_count 2693
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -492,7 +487,7 @@ cpu_time_idle 43
 				metric.New(
 					"cpu::xyzzy",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -510,7 +505,7 @@ cpu::xyzzy_time_idle 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time:idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -530,7 +525,7 @@ cpu_time:idle 42
 					map[string]string{
 						"host-name": "example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -550,7 +545,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"host:name": "example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -568,7 +563,7 @@ cpu_time_idle{host_name="example.org"} 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 						"cpu":       "cpu0",
 					},
@@ -590,7 +585,7 @@ cpu_time_idle 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 						"cpu":       "cpu0",
 					},
@@ -614,7 +609,7 @@ cpu_time_idle{cpu="cpu0"} 42
 					map[string]string{
 						"cpu": "cpu0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 						"cpu":       "cpu1",
 					},
@@ -636,7 +631,7 @@ cpu_time_idle{cpu="cpu0"} 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"host:name": "example.org",
 						"time_idle": 42.0,
 					},
@@ -657,7 +652,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  8106.04,
 						"time_system": 26271.4,
 						"time_user":   92904.33,
@@ -669,7 +664,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu1",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  8181.63,
 						"time_system": 25351.49,
 						"time_user":   96912.57,
@@ -681,7 +676,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu2",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  7470.04,
 						"time_system": 24998.43,
 						"time_user":   96034.08,
@@ -693,7 +688,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu3",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  7517.95,
 						"time_system": 24970.82,
 						"time_user":   94148,
@@ -728,7 +723,7 @@ cpu_time_user{cpu="cpu3"} 94148
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds_sum":   1.7560473e+07,
 						"rpc_duration_seconds_count": 2693,
 					},
@@ -742,6 +737,70 @@ cpu_time_user{cpu="cpu3"} 94148
 rpc_duration_seconds_sum 1.7560473e+07
 rpc_duration_seconds_count 2693
 `),
+		},
+		{
+			name: "histogram without count and sum is left out of the batch",
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{"handler": "complete"},
+					map[string]any{
+						"http_request_duration_seconds_sum":   0.114,
+						"http_request_duration_seconds_count": 6,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+				metric.New(
+					"prometheus",
+					map[string]string{"handler": "complete", "le": "+Inf"},
+					map[string]any{
+						"http_request_duration_seconds_bucket": 6.0,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+				metric.New(
+					"prometheus",
+					map[string]string{"handler": "split", "le": "0.1"},
+					map[string]any{
+						"http_request_duration_seconds_bucket": 3.0,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+				metric.New(
+					"prometheus",
+					map[string]string{"handler": "split", "le": "+Inf"},
+					map[string]any{
+						"http_request_duration_seconds_bucket": 3.0,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+			},
+			expected: []byte(`
+# HELP http_request_duration_seconds Telegraf collected metric
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{handler="complete",le="+Inf"} 6
+http_request_duration_seconds_sum{handler="complete"} 0.114
+http_request_duration_seconds_count{handler="complete"} 6
+`),
+		},
+		{
+			name: "summary without count and sum is left out of the batch",
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{"quantile": "0.5"},
+					map[string]any{
+						"rpc_duration_seconds": 1.5,
+					},
+					time.Unix(0, 0),
+					telegraf.Summary,
+				),
+			},
+			expected: []byte(``),
 		},
 	}
 	for _, tt := range tests {
@@ -831,6 +890,170 @@ func TestNameSanitizationValidation(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.expected, s.NameSanitization)
+		})
+	}
+}
+
+func TestTypeMappingHistogramsAndSummaries(t *testing.T) {
+	tests := []struct {
+		name     string
+		mappings MetricTypes
+		metrics  []telegraf.Metric
+		expected string
+	}{
+		{
+			name:     "unmatched histogram is kept",
+			mappings: MetricTypes{Gauge: []string{"rpc_*"}},
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{},
+					map[string]any{
+						"http_request_duration_seconds_count": 2.0,
+						"http_request_duration_seconds_sum":   0.5,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+			},
+			expected: `
+# HELP http_request_duration_seconds Telegraf collected metric
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{le="+Inf"} 2
+http_request_duration_seconds_sum 0.5
+http_request_duration_seconds_count 2
+`,
+		},
+		{
+			name:     "histogram matched by a gauge pattern",
+			mappings: MetricTypes{Gauge: []string{"http_*"}},
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{},
+					map[string]any{
+						"http_request_duration_seconds_count": 2.0,
+						"http_request_duration_seconds_sum":   0.5,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+			},
+			expected: `
+# HELP http_request_duration_seconds_count Telegraf collected metric
+# TYPE http_request_duration_seconds_count gauge
+http_request_duration_seconds_count 2
+# HELP http_request_duration_seconds_sum Telegraf collected metric
+# TYPE http_request_duration_seconds_sum gauge
+http_request_duration_seconds_sum 0.5
+`,
+		},
+		{
+			name:     "histogram buckets matched by a gauge pattern keep le label",
+			mappings: MetricTypes{Gauge: []string{"http_*"}},
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{"host": "a", "le": "0.1"},
+					map[string]any{"http_request_duration_seconds_bucket": 1.0},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+				metric.New(
+					"prometheus",
+					map[string]string{"host": "a", "le": "+Inf"},
+					map[string]any{"http_request_duration_seconds_bucket": 2.0},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+				metric.New(
+					"prometheus",
+					map[string]string{"host": "a"},
+					map[string]any{
+						"http_request_duration_seconds_count": 2.0,
+						"http_request_duration_seconds_sum":   0.5,
+					},
+					time.Unix(0, 0),
+					telegraf.Histogram,
+				),
+			},
+			expected: `
+# HELP http_request_duration_seconds_bucket Telegraf collected metric
+# TYPE http_request_duration_seconds_bucket gauge
+http_request_duration_seconds_bucket{host="a",le="+Inf"} 2
+http_request_duration_seconds_bucket{host="a",le="0.1"} 1
+# HELP http_request_duration_seconds_count Telegraf collected metric
+# TYPE http_request_duration_seconds_count gauge
+http_request_duration_seconds_count{host="a"} 2
+# HELP http_request_duration_seconds_sum Telegraf collected metric
+# TYPE http_request_duration_seconds_sum gauge
+http_request_duration_seconds_sum{host="a"} 0.5
+`,
+		},
+		{
+			name:     "summary matched by a counter pattern",
+			mappings: MetricTypes{Counter: []string{"rpc_*"}},
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{},
+					map[string]any{
+						"rpc_duration_seconds_count": 2.0,
+						"rpc_duration_seconds_sum":   0.5,
+					},
+					time.Unix(0, 0),
+					telegraf.Summary,
+				),
+			},
+			expected: `
+# HELP rpc_duration_seconds_count Telegraf collected metric
+# TYPE rpc_duration_seconds_count counter
+rpc_duration_seconds_count 2
+# HELP rpc_duration_seconds_sum Telegraf collected metric
+# TYPE rpc_duration_seconds_sum counter
+rpc_duration_seconds_sum 0.5
+`,
+		},
+		{
+			name:     "summary quantiles matched by a gauge pattern keep quantile label",
+			mappings: MetricTypes{Gauge: []string{"rpc_*"}},
+			metrics: []telegraf.Metric{
+				metric.New(
+					"prometheus",
+					map[string]string{"quantile": "0.5"},
+					map[string]any{"rpc_duration_seconds": 0.1},
+					time.Unix(0, 0),
+					telegraf.Summary,
+				),
+				metric.New(
+					"prometheus",
+					map[string]string{"quantile": "0.9"},
+					map[string]any{"rpc_duration_seconds": 0.3},
+					time.Unix(0, 0),
+					telegraf.Summary,
+				),
+			},
+			expected: `
+# HELP rpc_duration_seconds Telegraf collected metric
+# TYPE rpc_duration_seconds gauge
+rpc_duration_seconds{quantile="0.5"} 0.1
+rpc_duration_seconds{quantile="0.9"} 0.3
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Serializer{
+				FormatConfig{
+					TypeMappings: tt.mappings,
+					SortMetrics:  true,
+				},
+			}
+			require.NoError(t, s.Init())
+
+			actual, err := s.SerializeBatch(tt.metrics)
+			require.NoError(t, err)
+			require.Equal(t, strings.TrimSpace(tt.expected), strings.TrimSpace(string(actual)))
 		})
 	}
 }

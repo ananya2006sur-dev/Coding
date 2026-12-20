@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/influxdata/telegraf"
+	"github.com/influxdata/telegraf/config"
 	"github.com/influxdata/telegraf/metric"
 	"github.com/influxdata/telegraf/testutil"
 )
@@ -57,6 +58,30 @@ func TestGather(t *testing.T) {
 	}
 }
 
+func TestResponseTimeout(t *testing.T) {
+	// The server answers long after the configured response timeout, so the
+	// request has to fail instead of waiting for the reply.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		if _, err := w.Write([]byte(apex2016)); err != nil {
+			t.Error(err)
+			return
+		}
+	}))
+	defer server.Close()
+
+	plugin := &NeptuneApex{
+		Servers:         []string{server.URL},
+		ResponseTimeout: config.Duration(10 * time.Millisecond),
+	}
+	require.NoError(t, plugin.Init())
+
+	var acc testutil.Accumulator
+	require.NoError(t, plugin.Gather(&acc))
+	require.Len(t, acc.Errors, 1, "expected exactly one timeout error, got: %v", acc.Errors)
+	require.ErrorContains(t, acc.Errors[0], "Client.Timeout exceeded")
+}
+
 func TestParseXML(t *testing.T) {
 	goodTime := time.Date(2018, 12, 22, 21, 55, 37, 0, time.FixedZone("PST", 3600*-8))
 	tests := []struct {
@@ -78,7 +103,7 @@ func TestParseXML(t *testing.T) {
 						"software": "5.04_7A18",
 						"hardware": "1.0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"serial":         "AC5:12345",
 						"power_failed":   int64(1544814000000000000),
 						"power_restored": int64(1544833875000000000),
@@ -97,7 +122,7 @@ func TestParseXML(t *testing.T) {
 						"software":    "5.04_7A18",
 						"hardware":    "1.0",
 					},
-					map[string]interface{}{"state": "PF1"},
+					map[string]any{"state": "PF1"},
 					goodTime,
 				),
 				metric.New(
@@ -112,7 +137,7 @@ func TestParseXML(t *testing.T) {
 						"software":    "5.04_7A18",
 						"hardware":    "1.0",
 					},
-					map[string]interface{}{"state": "AOF"},
+					map[string]any{"state": "AOF"},
 					goodTime,
 				),
 				metric.New(
@@ -127,7 +152,7 @@ func TestParseXML(t *testing.T) {
 						"software":    "5.04_7A18",
 						"hardware":    "1.0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"state": "AON",
 						"watt":  35.0,
 						"amp":   0.3,
@@ -146,7 +171,7 @@ func TestParseXML(t *testing.T) {
 						"software":    "5.04_7A18",
 						"hardware":    "1.0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"state":   "TBL",
 						"xstatus": "OK",
 					},
@@ -164,7 +189,7 @@ func TestParseXML(t *testing.T) {
 						"software":    "5.04_7A18",
 						"hardware":    "1.0",
 					},
-					map[string]interface{}{"state": "AOF"},
+					map[string]any{"state": "AOF"},
 					goodTime,
 				),
 				metric.New(
@@ -179,7 +204,7 @@ func TestParseXML(t *testing.T) {
 						"software":    "5.04_7A18",
 						"hardware":    "1.0",
 					},
-					map[string]interface{}{"state": "AOF"},
+					map[string]any{"state": "AOF"},
 					goodTime,
 				),
 				metric.New(
@@ -192,7 +217,7 @@ func TestParseXML(t *testing.T) {
 						"software":   "5.04_7A18",
 						"hardware":   "1.0",
 					},
-					map[string]interface{}{"value": 30.1},
+					map[string]any{"value": 30.1},
 					goodTime,
 				),
 				metric.New(
@@ -204,7 +229,7 @@ func TestParseXML(t *testing.T) {
 						"software": "5.04_7A18",
 						"hardware": "1.0",
 					},
-					map[string]interface{}{"value": 115.0},
+					map[string]any{"value": 115.0},
 					goodTime,
 				),
 			},
@@ -234,7 +259,7 @@ func TestParseXML(t *testing.T) {
 						"hardware": "",
 						"software": "",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"serial":         "",
 						"power_restored": int64(1545548137000000000),
 					},
@@ -257,7 +282,7 @@ func TestParseXML(t *testing.T) {
 						"hardware": "",
 						"software": "",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"serial":       "",
 						"power_failed": int64(1545548137000000000),
 					},
@@ -291,7 +316,7 @@ func TestParseXML(t *testing.T) {
 						"hardware": "",
 						"software": "",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"serial":         "",
 						"power_failed":   int64(1545544537000000000),
 						"power_restored": int64(1545544537000000000),
@@ -320,7 +345,7 @@ func TestParseXML(t *testing.T) {
 						"hardware": "",
 						"software": "",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"serial":         "",
 						"power_failed":   int64(1545544537000000000),
 						"power_restored": int64(1545544537000000000),
@@ -348,7 +373,7 @@ func TestParseXML(t *testing.T) {
 						"hardware": "",
 						"software": "",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"serial":         "",
 						"power_failed":   int64(1545544537000000000),
 						"power_restored": int64(1545544537000000000),

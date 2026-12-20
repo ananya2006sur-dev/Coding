@@ -27,7 +27,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "no endpoints",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{},
 				},
 			},
@@ -36,7 +36,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "collect ready endpoints",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
@@ -60,12 +60,10 @@ func TestEndpoint(t *testing.T) {
 										Port:     new(int32(8080)),
 									},
 								},
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
 							},
 						},
 					},
@@ -83,7 +81,7 @@ func TestEndpoint(t *testing.T) {
 						"port_protocol": "TCP",
 						"pod":           "storage-6",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"ready":      true,
 						"port":       int32(8080),
 						"generation": int64(12),
@@ -97,7 +95,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "collect notready endpoints",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
@@ -114,12 +112,10 @@ func TestEndpoint(t *testing.T) {
 										},
 									},
 								},
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
 								Ports: []discoveryv1.EndpointPort{
 									{
 										Name:     new("server"),
@@ -144,7 +140,7 @@ func TestEndpoint(t *testing.T) {
 						"port_protocol": "TCP",
 						"pod":           "storage-6",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"ready":      false,
 						"port":       int32(8080),
 						"generation": int64(12),
@@ -158,7 +154,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "endpoints missing node_name",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
@@ -184,12 +180,10 @@ func TestEndpoint(t *testing.T) {
 										},
 									},
 								},
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
 								Ports: []discoveryv1.EndpointPort{
 									{
 										Name:     new("server"),
@@ -213,7 +207,7 @@ func TestEndpoint(t *testing.T) {
 						"port_protocol": "TCP",
 						"pod":           "storage-6",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"ready":      false,
 						"port":       int32(8080),
 						"generation": int64(12),
@@ -231,7 +225,7 @@ func TestEndpoint(t *testing.T) {
 						"port_protocol": "TCP",
 						"pod":           "storage-12",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"ready":      true,
 						"port":       int32(8080),
 						"generation": int64(12),
@@ -243,19 +237,134 @@ func TestEndpoint(t *testing.T) {
 			hasError: false,
 		},
 		{
-			name: "endpoints null",
+			name: "optional fields of one endpoint do not leak into the next",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
-								Endpoints: nil,
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
+								Endpoints: []discoveryv1.Endpoint{
+									{
+										Hostname: new("storage-6"),
+										NodeName: new("node-a"),
+										TargetRef: &corev1.ObjectReference{
+											Kind: "Pod",
+											Name: "storage-6",
+										},
+										Conditions: discoveryv1.EndpointConditions{
+											Ready: new(true),
+										},
+									},
+									{
+										Conditions: discoveryv1.EndpointConditions{
+											Ready: new(true),
+										},
+									},
 								},
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
+								Ports: []discoveryv1.EndpointPort{
+									{
+										Name:     new("server"),
+										Protocol: new(corev1.Protocol("TCP")),
+										Port:     new(int32(8080)),
+									},
+									{
+										Name:     new("metrics"),
+										Protocol: new(corev1.Protocol("TCP")),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			output: []telegraf.Metric{
+				metric.New(
+					"kubernetes_endpoint",
+					map[string]string{
+						"endpoint_name": "storage",
+						"namespace":     "ns1",
+						"hostname":      "storage-6",
+						"node_name":     "node-a",
+						"pod":           "storage-6",
+						"port_name":     "server",
+						"port_protocol": "TCP",
+					},
+					map[string]any{
+						"ready":      true,
+						"port":       int32(8080),
+						"generation": int64(12),
+						"created":    now.UnixNano(),
+					},
+					time.Unix(0, 0),
+				),
+				metric.New(
+					"kubernetes_endpoint",
+					map[string]string{
+						"endpoint_name": "storage",
+						"namespace":     "ns1",
+						"hostname":      "storage-6",
+						"node_name":     "node-a",
+						"pod":           "storage-6",
+						"port_name":     "metrics",
+						"port_protocol": "TCP",
+					},
+					map[string]any{
+						"ready":      true,
+						"generation": int64(12),
+						"created":    now.UnixNano(),
+					},
+					time.Unix(0, 0),
+				),
+				metric.New(
+					"kubernetes_endpoint",
+					map[string]string{
+						"endpoint_name": "storage",
+						"namespace":     "ns1",
+						"port_name":     "server",
+						"port_protocol": "TCP",
+					},
+					map[string]any{
+						"ready":      true,
+						"port":       int32(8080),
+						"generation": int64(12),
+						"created":    now.UnixNano(),
+					},
+					time.Unix(0, 0),
+				),
+				metric.New(
+					"kubernetes_endpoint",
+					map[string]string{
+						"endpoint_name": "storage",
+						"namespace":     "ns1",
+						"port_name":     "metrics",
+						"port_protocol": "TCP",
+					},
+					map[string]any{
+						"ready":      true,
+						"generation": int64(12),
+						"created":    now.UnixNano(),
+					},
+					time.Unix(0, 0),
+				),
+			},
+			hasError: false,
+		},
+		{
+			name: "endpoints null",
+			handler: &mockHandler{
+				responseMap: map[string]any{
+					"/endpoints/": &discoveryv1.EndpointSliceList{
+						Items: []discoveryv1.EndpointSlice{
+							{
+								Endpoints:         nil,
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
 								Ports: []discoveryv1.EndpointPort{
 									{
 										Name:     new("server"),
@@ -274,7 +383,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "default port name",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
@@ -290,12 +399,10 @@ func TestEndpoint(t *testing.T) {
 										},
 									},
 								},
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
 								Ports: []discoveryv1.EndpointPort{
 									{
 										Name:     new(""),
@@ -319,7 +426,7 @@ func TestEndpoint(t *testing.T) {
 						"port_protocol": "TCP",
 						"pod":           "storage-6",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"ready":      false,
 						"port":       int32(8080),
 						"generation": int64(12),
@@ -333,7 +440,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "ports null",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
@@ -359,13 +466,11 @@ func TestEndpoint(t *testing.T) {
 										},
 									},
 								},
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
-								Ports: nil,
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
+								Ports:             nil,
 							},
 						},
 					},
@@ -377,18 +482,16 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "endpoints and ports null",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
-								Endpoints: nil,
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
-								Ports: nil,
+								Endpoints:         nil,
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
+								Ports:             nil,
 							},
 						},
 					},
@@ -400,7 +503,7 @@ func TestEndpoint(t *testing.T) {
 		{
 			name: "empty conditions",
 			handler: &mockHandler{
-				responseMap: map[string]interface{}{
+				responseMap: map[string]any{
 					"/endpoints/": &discoveryv1.EndpointSliceList{
 						Items: []discoveryv1.EndpointSlice{
 							{
@@ -414,12 +517,10 @@ func TestEndpoint(t *testing.T) {
 										Conditions: discoveryv1.EndpointConditions{},
 									},
 								},
-								ObjectMeta: metav1.ObjectMeta{
-									Generation:        12,
-									Namespace:         "ns1",
-									Name:              "storage",
-									CreationTimestamp: metav1.Time{Time: now},
-								},
+								Generation:        12,
+								Namespace:         "ns1",
+								Name:              "storage",
+								CreationTimestamp: metav1.Time{Time: now},
 								Ports: []discoveryv1.EndpointPort{
 									{
 										Name:     new(""),
@@ -443,7 +544,7 @@ func TestEndpoint(t *testing.T) {
 						"port_protocol": "TCP",
 						"pod":           "storage-6",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"ready":      true,
 						"port":       int32(8080),
 						"generation": int64(12),

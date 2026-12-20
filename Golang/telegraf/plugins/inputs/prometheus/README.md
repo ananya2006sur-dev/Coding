@@ -105,6 +105,11 @@ and `bearer_token_string` option. See the
   ## Default is 60 seconds.
   # pod_scrape_interval = 60
 
+  ## Maximum number of targets scraped at the same time, 0 means no limit.
+  ## Limiting reduces peak memory at the cost of longer collections, see the
+  ## "Limiting parallel scrapes" section in the README for details.
+  # max_parallel_scrapes = 0
+
   ## Content length limit
   ## When set, telegraf will drop responses with length larger than the configured value.
   ## Default is "0KB" which means unlimited.
@@ -116,6 +121,9 @@ and `bearer_token_string` option. See the
   ## The name of the label for the pod that is being scraped.
   ## Default is 'namespace' but this can conflict with metrics that have the label 'namespace'
   # pod_namespace_label_name = "namespace"
+  ## The name of the tag carrying the name of the pod that is being scraped.
+  ## Default is 'pod_name' but this can conflict with metrics that have the label 'pod_name'
+  # pod_name_label_name = "pod_name"
   # label selector to target pods which have the label
   # kubernetes_label_selector = "env=dev,app=nginx"
   # field selector to target pods
@@ -275,6 +283,12 @@ The setting `pod_namespace_label_name` allows you to change the label name for
 the namespace of the pod you are scraping. The default is `namespace`, but this
 will overwrite a label with the name `namespace` from a metric scraped.
 
+Metrics scraped from a discovered pod are always tagged with the name of that
+pod, which allows distinguishing metrics originating from different replicas of
+the same workload. The setting `pod_name_label_name` allows you to change the
+label name used for it. The default is `pod_name`, but this will overwrite a
+label with the name `pod_name` from a metric scraped.
+
 Using `pod_scrape_scope = "node"` allows more scalable scraping for pods which
 will scrape pods only in the node that telegraf is running. It will fetch the
 pod list locally from the node's kubelet. This will require running Telegraf in
@@ -370,6 +384,27 @@ More information on the format of http service discovery is found in the
 [prometheus documentation][http_sd].
 
 [http_sd]: https://prometheus.io/docs/prometheus/latest/http_sd
+
+### Limiting parallel scrapes
+
+By default, all targets are scraped in parallel. The responses of all targets
+are then held and parsed at the same time, so peak memory grows with the total
+size of all targets. Setting `max_parallel_scrapes` limits the number of
+scrapes in flight and thereby the peak memory, at the cost of collection time:
+
+* A collection takes about `targets / max_parallel_scrapes` scrape durations,
+  and up to that many times `timeout` when targets do not respond.
+* If a collection does not finish within the interval, the next collection is
+  skipped.
+* Targets are queued in a fixed (sorted) order, so each target keeps its
+  position within a collection and its scrape interval stays regular.
+* Metrics without a timestamp in the exposition are stamped when their scrape
+  finishes, so with a limit the timestamps of different targets are spread
+  over the collection.
+
+The limit does not reduce the memory needed for a single large target. If the
+output cannot keep up with the scraped metrics, they accumulate in the output
+buffer regardless of this setting.
 
 ### Bearer Token
 

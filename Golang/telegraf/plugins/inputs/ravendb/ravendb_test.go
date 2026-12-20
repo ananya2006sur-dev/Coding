@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func TestRavenDBGeneratesMetricsFull(t *testing.T) {
 	err := acc.GatherError(r.Gather)
 	require.NoError(t, err)
 
-	serverFields := map[string]interface{}{
+	serverFields := map[string]any{
 		"server_version":                                                "5.1",
 		"server_full_version":                                           "5.1.1-custom-51",
 		"uptime_in_sec":                                                 int64(30),
@@ -118,7 +119,7 @@ func TestRavenDBGeneratesMetricsFull(t *testing.T) {
 
 	defaultTime := time.Unix(0, 0)
 
-	dbFields := map[string]interface{}{
+	dbFields := map[string]any{
 		"uptime_in_sec":                               float64(1396),
 		"time_since_last_backup_in_sec":               104.3,
 		"counts_documents":                            425189,
@@ -165,7 +166,7 @@ func TestRavenDBGeneratesMetricsFull(t *testing.T) {
 		"public_server_url": "http://myhost:8080",
 	}
 
-	indexFields := map[string]interface{}{
+	indexFields := map[string]any{
 		"priority":                        "Normal",
 		"state":                           "Normal",
 		"errors":                          0,
@@ -187,7 +188,7 @@ func TestRavenDBGeneratesMetricsFull(t *testing.T) {
 		"index_name":        "Product/Rating",
 	}
 
-	collectionFields := map[string]interface{}{
+	collectionFields := map[string]any{
 		"documents_count":          830,
 		"total_size_in_bytes":      2744320,
 		"documents_size_in_bytes":  868352,
@@ -270,7 +271,7 @@ func TestRavenDBGeneratesMetricsMin(t *testing.T) {
 	err := acc.GatherError(r.Gather)
 	require.NoError(t, err)
 
-	serverFields := map[string]interface{}{
+	serverFields := map[string]any{
 		"server_version":                                    "5.1",
 		"server_full_version":                               "5.1.1-custom-51",
 		"uptime_in_sec":                                     30,
@@ -316,7 +317,7 @@ func TestRavenDBGeneratesMetricsMin(t *testing.T) {
 		"cluster_id": "6b535a18-558f-4e53-a479-a514efc16aab",
 	}
 
-	dbFields := map[string]interface{}{
+	dbFields := map[string]any{
 		"uptime_in_sec":                               float64(1396),
 		"counts_documents":                            425189,
 		"counts_revisions":                            429605,
@@ -356,7 +357,7 @@ func TestRavenDBGeneratesMetricsMin(t *testing.T) {
 		"database_id":   "06eefe8b-d720-4a8d-a809-2c5af9a4abb5",
 	}
 
-	indexFields := map[string]interface{}{
+	indexFields := map[string]any{
 		"priority":        "Normal",
 		"state":           "Normal",
 		"errors":          0,
@@ -375,7 +376,7 @@ func TestRavenDBGeneratesMetricsMin(t *testing.T) {
 		"index_name":    "Product/Rating",
 	}
 
-	collectionFields := map[string]interface{}{
+	collectionFields := map[string]any{
 		"documents_count":          830,
 		"total_size_in_bytes":      2744320,
 		"documents_size_in_bytes":  868352,
@@ -408,5 +409,97 @@ func TestRavenDBGeneratesMetricsMin(t *testing.T) {
 		case "ravendb_collections":
 			testutil.RequireMetricEqual(t, collectionsExpected, m, testutil.IgnoreTime())
 		}
+	}
+}
+
+func TestRavenDBDatabaseFilters(t *testing.T) {
+	tests := []struct {
+		name                string
+		indexStatsDBs       []string
+		collectionStatsDBs  []string
+		expectedIndexes     string
+		expectedCollections string
+	}{
+		{
+			name:                "single database",
+			indexStatsDBs:       []string{"IndexDb"},
+			collectionStatsDBs:  []string{"CollectionDb"},
+			expectedIndexes:     "name=IndexDb",
+			expectedCollections: "name=CollectionDb",
+		},
+		{
+			name:                "multiple databases",
+			indexStatsDBs:       []string{"IndexDb", "Second Index"},
+			collectionStatsDBs:  []string{"CollectionDb", "Second Collection"},
+			expectedIndexes:     "name=IndexDb&name=Second+Index",
+			expectedCollections: "name=CollectionDb&name=Second+Collection",
+		},
+		{
+			name:                "no filter",
+			expectedIndexes:     "",
+			expectedCollections: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			queries := make(map[string]string)
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				queries[r.URL.Path] = r.URL.RawQuery
+				mu.Unlock()
+
+				var jsonFilePath string
+
+				switch r.URL.Path {
+				case "/admin/monitoring/v1/indexes":
+					jsonFilePath = "testdata/indexes_min.json"
+				case "/admin/monitoring/v1/collections":
+					jsonFilePath = "testdata/collections_min.json"
+				default:
+					w.WriteHeader(http.StatusInternalServerError)
+					t.Errorf("Cannot handle request for uri %s", r.URL.Path)
+					return
+				}
+
+				data, err := os.ReadFile(jsonFilePath)
+				if err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					t.Errorf("Could not read from data file %q: %v", jsonFilePath, err)
+					return
+				}
+
+				if _, err = w.Write(data); err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					t.Error(err)
+					return
+				}
+			}))
+			defer ts.Close()
+
+			r := &RavenDB{
+				URL:                ts.URL,
+				StatsInclude:       []string{"indexes", "collections"},
+				IndexStatsDBs:      tt.indexStatsDBs,
+				CollectionStatsDBs: tt.collectionStatsDBs,
+				Log:                testutil.Logger{},
+			}
+
+			require.NoError(t, r.Init())
+
+			acc := &testutil.Accumulator{}
+			require.NoError(t, r.Gather(acc))
+
+			mu.Lock()
+			indexesQuery := queries["/admin/monitoring/v1/indexes"]
+			collectionsQuery := queries["/admin/monitoring/v1/collections"]
+			mu.Unlock()
+
+			t.Logf("indexes query: %q, collections query: %q", indexesQuery, collectionsQuery)
+			require.Equal(t, tt.expectedIndexes, indexesQuery)
+			require.Equal(t, tt.expectedCollections, collectionsQuery)
+		})
 	}
 }

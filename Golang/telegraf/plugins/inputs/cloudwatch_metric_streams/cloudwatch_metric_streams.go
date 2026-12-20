@@ -8,9 +8,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +20,6 @@ import (
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/config"
-	"github.com/influxdata/telegraf/internal/choice"
 	common_tls "github.com/influxdata/telegraf/plugins/common/tls"
 	"github.com/influxdata/telegraf/plugins/inputs"
 	"github.com/influxdata/telegraf/selfstat"
@@ -135,16 +136,14 @@ func (cms *CloudWatchMetricStreams) Start(acc telegraf.Accumulator) error {
 		return err
 	}
 
-	cms.wg.Add(1)
-	go func() {
-		defer cms.wg.Done()
+	cms.wg.Go(func() {
 		if err := server.Serve(cms.listener); err != nil {
 			if !errors.Is(err, net.ErrClosed) {
 				cms.Log.Errorf("Serve failed: %v", err)
 			}
 			close(cms.close)
 		}
-	}()
+	})
 
 	cms.Log.Infof("Listening on %s", cms.listener.Addr().String())
 
@@ -169,7 +168,7 @@ func (cms *CloudWatchMetricStreams) ServeHTTP(res http.ResponseWriter, req *http
 
 	handler := cms.serveWrite
 
-	if !choice.Contains(req.URL.Path, cms.Paths) {
+	if !slices.Contains(cms.Paths, req.URL.Path) {
 		handler = http.NotFound
 	}
 
@@ -236,12 +235,15 @@ func (cms *CloudWatchMetricStreams) serveWrite(res http.ResponseWriter, req *htt
 		return
 	}
 
-	// Decode GZIP
-	var body = req.Body
-	encoding := req.Header.Get("Content-Encoding")
+	defer req.Body.Close()
 
-	if encoding == "gzip" {
-		reader, err := gzip.NewReader(req.Body)
+	// Limit the body independent of the content-length header as a client may
+	// omit it or send the body chunked.
+	body := http.MaxBytesReader(res, req.Body, int64(cms.MaxBodySize))
+
+	// Decode GZIP
+	if req.Header.Get("Content-Encoding") == "gzip" {
+		reader, err := gzip.NewReader(body)
 		if err != nil {
 			cms.Log.Errorf("unable to uncompress metric-streams data: %v", err)
 			if err := badRequest(res); err != nil {
@@ -249,16 +251,20 @@ func (cms *CloudWatchMetricStreams) serveWrite(res http.ResponseWriter, req *htt
 			}
 			return
 		}
-		body = reader
 		defer reader.Close()
+		// Limit the decompressed size as well
+		body = http.MaxBytesReader(res, reader, int64(cms.MaxBodySize))
 	}
 
 	// Decode the request
 	var r request
-	err := json.NewDecoder(body).Decode(&r)
-	if err != nil {
+	if err := json.NewDecoder(body).Decode(&r); err != nil {
 		cms.Log.Errorf("unable to decode metric-streams request: %v", err)
-		if err := badRequest(res); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			if err := tooLarge(res); err != nil {
+				cms.Log.Debugf("error in too-large: %v", err)
+			}
+		} else if err := badRequest(res); err != nil {
 			cms.Log.Debugf("error in bad-request: %v", err)
 		}
 		return
@@ -331,7 +337,7 @@ func (cms *CloudWatchMetricStreams) serveWrite(res http.ResponseWriter, req *htt
 }
 
 func (cms *CloudWatchMetricStreams) composeMetrics(data data) {
-	fields := make(map[string]interface{})
+	fields := make(map[string]any)
 	tags := make(map[string]string)
 	timestamp := time.Unix(data.Timestamp/1000, 0)
 
@@ -363,9 +369,7 @@ func (cms *CloudWatchMetricStreams) composeMetrics(data data) {
 	tags["accountId"] = data.AccountID
 	tags["region"] = data.Region
 
-	for dimension, value := range data.Dimensions {
-		tags[dimension] = value
-	}
+	maps.Copy(tags, data.Dimensions)
 
 	cms.acc.AddFields(measurement, fields, tags, timestamp)
 }

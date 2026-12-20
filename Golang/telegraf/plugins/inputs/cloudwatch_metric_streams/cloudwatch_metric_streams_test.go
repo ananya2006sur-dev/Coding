@@ -2,10 +2,13 @@ package cloudwatch_metric_streams
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,6 +270,81 @@ func TestWriteHTTPVerySmallMaxBody(t *testing.T) {
 	require.EqualValues(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
 }
 
+func TestWriteHTTPChunkedExceedsMaxBodySize(t *testing.T) {
+	plugin := &CloudWatchMetricStreams{
+		Log:            testutil.Logger{},
+		ServiceAddress: "localhost:0",
+		Paths:          []string{"/write"},
+		MaxBodySize:    config.Size(512),
+	}
+	require.NoError(t, plugin.Init())
+
+	var acc testutil.Accumulator
+	require.NoError(t, plugin.Start(&acc))
+	defer plugin.Stop()
+
+	addr := "http://" + plugin.listener.Addr().String() + "/write"
+
+	records, err := os.ReadFile("testdata/record.json")
+	require.NoError(t, err)
+
+	// Hide the body behind a reader of unknown length so the request is sent
+	// chunked and carries no content-length header
+	body := io.NopCloser(bytes.NewReader(records))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, addr, body)
+	require.NoError(t, err)
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+}
+
+func TestWriteHTTPGzipExceedsMaxBodySize(t *testing.T) {
+	const maxBodySize = 2048
+
+	plugin := &CloudWatchMetricStreams{
+		Log:            testutil.Logger{},
+		ServiceAddress: "localhost:0",
+		Paths:          []string{"/write"},
+		MaxBodySize:    config.Size(maxBodySize),
+	}
+	require.NoError(t, plugin.Init())
+
+	var acc testutil.Accumulator
+	require.NoError(t, plugin.Start(&acc))
+	defer plugin.Stop()
+
+	addr := "http://" + plugin.listener.Addr().String() + "/write"
+
+	records, err := os.ReadFile("testdata/record.json")
+	require.NoError(t, err)
+
+	// Pad a valid request with a field the plugin ignores, so the body only
+	// grows past the limit once it is decompressed
+	padding := []byte(`{"padding":"` + strings.Repeat("A", 64*1024) + `",`)
+	padded := append(padding, records[1:]...)
+	require.Greater(t, len(padded), maxBodySize)
+
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	_, err = writer.Write(padded)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	require.Less(t, compressed.Len(), maxBodySize, "compressed body has to pass the content-length check")
+
+	req, err := http.NewRequestWithContext(
+		t.Context(), http.MethodPost, addr, bytes.NewReader(compressed.Bytes()),
+	)
+	require.NoError(t, err)
+	req.Header.Set("Content-Encoding", "gzip")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.EqualValues(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+}
+
 func TestReceive404ForInvalidEndpoint(t *testing.T) {
 	plugin := &CloudWatchMetricStreams{
 		Log:            testutil.Logger{},
@@ -372,7 +450,7 @@ func TestComposeMetrics(t *testing.T) {
 				"accountId":            "546734499701",
 				"region":               "us-west-2",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"max":   0.4366666666666666,
 				"min":   0.3683333333333333,
 				"sum":   1.9399999999999997,
@@ -426,7 +504,7 @@ func TestComposeAPICompatibleMetrics(t *testing.T) {
 				"accountId":            "546734499701",
 				"region":               "us-west-2",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"maximum":     0.4366666666666666,
 				"minimum":     0.3683333333333333,
 				"sum":         1.9399999999999997,

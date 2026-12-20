@@ -2,10 +2,8 @@ package models
 
 import (
 	"fmt"
-	"sync"
 
 	"github.com/influxdata/telegraf"
-	"github.com/influxdata/telegraf/metric"
 	"github.com/influxdata/telegraf/selfstat"
 )
 
@@ -13,8 +11,6 @@ var (
 	AgentMetricsWritten  = selfstat.Register("agent", "metrics_written", make(map[string]string))
 	AgentMetricsRejected = selfstat.Register("agent", "metrics_rejected", make(map[string]string))
 	AgentMetricsDropped  = selfstat.Register("agent", "metrics_dropped", make(map[string]string))
-
-	registerGob = sync.OnceFunc(func() { metric.Init() })
 )
 
 type Transaction struct {
@@ -31,7 +27,7 @@ type Transaction struct {
 	valid bool
 
 	// Internal state that can be used by the buffer implementation
-	state interface{}
+	state any
 }
 
 func (tx *Transaction) AcceptAll() {
@@ -97,9 +93,7 @@ type BufferStats struct {
 // NewBuffer returns a new empty Buffer with the given capacity.
 //
 //nolint:revive //will move to structs later
-func NewBuffer(name, id, alias string, capacity int, strategy, path string, diskSync bool) (Buffer, error) {
-	registerGob()
-
+func NewBuffer(name, id, alias string, capacity int, strategy, keepStrategy, path string, diskSync bool) (Buffer, error) {
 	tags := map[string]string{
 		"_id":    id,
 		"output": name,
@@ -111,7 +105,12 @@ func NewBuffer(name, id, alias string, capacity int, strategy, path string, disk
 
 	switch strategy {
 	case "", "memory":
-		return NewMemoryBuffer(capacity, bs)
+		buf, err := NewMemoryBuffer(capacity, bs)
+		if err != nil {
+			return nil, err
+		}
+		buf.keepOldest = keepStrategy == "oldest"
+		return buf, nil
 	case "disk_write_through":
 		return NewDiskBuffer(id, path, bs, diskSync)
 	case "discard":
@@ -128,6 +127,15 @@ func CheckBufferSettings(strategy string) error {
 		return nil
 	}
 	return fmt.Errorf("invalid buffer strategy %q", strategy)
+}
+
+// CheckKeepStrategy verifies that the given keep strategy is valid.
+func CheckKeepStrategy(strategy string) error {
+	switch strategy {
+	case "", "newest", "oldest":
+		return nil
+	}
+	return fmt.Errorf("invalid buffer keep strategy %q", strategy)
 }
 
 func NewBufferStats(tags map[string]string, capacity int) BufferStats {

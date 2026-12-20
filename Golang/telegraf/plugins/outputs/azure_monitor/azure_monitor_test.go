@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +20,7 @@ import (
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/config"
+	"github.com/influxdata/telegraf/internal"
 	"github.com/influxdata/telegraf/metric"
 	"github.com/influxdata/telegraf/testutil"
 )
@@ -36,7 +41,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 42,
 					},
 					time.Unix(0, 0),
@@ -52,7 +57,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 42,
 					},
 					time.Unix(0, 0),
@@ -70,7 +75,7 @@ func TestAggregate(t *testing.T) {
 					map[string]string{
 						"host": "localhost",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"value":   42,
 						"message": "howdy",
 					},
@@ -86,7 +91,7 @@ func TestAggregate(t *testing.T) {
 						"host":    "localhost",
 						"message": "howdy",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"min":   42.0,
 						"max":   42.0,
 						"sum":   42.0,
@@ -102,7 +107,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 42,
 					},
 					time.Unix(0, 0),
@@ -114,7 +119,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu-value",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"min":   42.0,
 						"max":   42.0,
 						"sum":   42.0,
@@ -130,7 +135,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 42,
 					},
 					time.Unix(0, 0),
@@ -138,7 +143,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 84,
 					},
 					time.Unix(0, 0),
@@ -146,7 +151,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 2,
 					},
 					time.Unix(0, 0),
@@ -158,7 +163,7 @@ func TestAggregate(t *testing.T) {
 				metric.New(
 					"cpu-value",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"min":   2.0,
 						"max":   84.0,
 						"sum":   128.0,
@@ -230,7 +235,7 @@ func TestWrite(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"value": 42,
 					},
 					time.Unix(0, 0),
@@ -244,7 +249,7 @@ func TestWrite(t *testing.T) {
 				metric.New(
 					"cpu-value",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"min":   float64(42),
 						"max":   float64(42),
 						"sum":   float64(42),
@@ -262,7 +267,7 @@ func TestWrite(t *testing.T) {
 				metric.New(
 					"cpu-value",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"min":   float64(42),
 						"max":   float64(42),
 						"sum":   float64(42),
@@ -273,7 +278,7 @@ func TestWrite(t *testing.T) {
 				metric.New(
 					"cpu-value",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"min":   float64(42),
 						"max":   float64(42),
 						"sum":   float64(42),
@@ -346,6 +351,164 @@ func TestWrite(t *testing.T) {
 	}
 }
 
+func TestWriteRejectedBatch(t *testing.T) {
+	// Set up a fake environment for Authorizer
+	t.Setenv("AZURE_CLIENT_ID", "fake")
+	t.Setenv("AZURE_USERNAME", "fake")
+	t.Setenv("AZURE_PASSWORD", "fake")
+
+	// Setup a metric outside of the time limits and a valid one
+	tref := time.Now().Truncate(time.Minute)
+	fields := map[string]any{
+		"min":   float64(42),
+		"max":   float64(42),
+		"sum":   float64(42),
+		"count": int64(1),
+	}
+	input := []telegraf.Metric{
+		metric.New("cpu-value", map[string]string{"status": "too old"}, fields, tref.Add(-time.Hour)),
+		metric.New("cpu-value", map[string]string{"status": "valid"}, fields, tref),
+	}
+
+	// Setup test server rejecting all requests as non-retryable
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer ts.Close()
+
+	// Setup plugin
+	plugin := AzureMonitor{
+		EndpointURL:          "http://" + ts.Listener.Addr().String(),
+		Region:               "test",
+		ResourceID:           "/test",
+		TimestampLimitPast:   config.Duration(30 * time.Minute),
+		TimestampLimitFuture: config.Duration(5 * time.Minute),
+		Log:                  testutil.Logger{},
+		timeFunc:             func() time.Time { return tref },
+	}
+	require.NoError(t, plugin.Init())
+
+	// Override with testing setup
+	plugin.preparer = autorest.CreatePreparer(autorest.NullAuthorizer{}.WithAuthorization())
+	require.NoError(t, plugin.Connect())
+	defer plugin.Close()
+
+	// Both the metric outside of the time limits and the one in the
+	// rejected batch must be reported as rejected
+	var writeErr *internal.PartialWriteError
+	require.ErrorAs(t, plugin.Write(input), &writeErr)
+	require.Empty(t, writeErr.MetricsAccept)
+	require.Equal(t, []int{0, 1}, writeErr.MetricsReject)
+}
+
+func TestWriteAcceptOnlySentMetrics(t *testing.T) {
+	// Set up a fake environment for Authorizer
+	t.Setenv("AZURE_CLIENT_ID", "fake")
+	t.Setenv("AZURE_USERNAME", "fake")
+	t.Setenv("AZURE_PASSWORD", "fake")
+
+	// Setup three metrics where any two fit into one request but all three
+	// exceed the maximum request body size. Use distinct tag keys as the
+	// plugin aggregates metrics with the same tag keys.
+	tref := time.Now().Truncate(time.Minute)
+	fields := map[string]any{
+		"min":   float64(42),
+		"max":   float64(42),
+		"sum":   float64(42),
+		"count": int64(1),
+	}
+	padding := strings.Repeat("x", maxRequestBodySize/3)
+	input := make([]telegraf.Metric, 0, 3)
+	for i := range 3 {
+		tags := map[string]string{"id": strconv.Itoa(i), "pad" + strconv.Itoa(i): padding}
+		input = append(input, metric.New("cpu-value", tags, fields, tref))
+	}
+
+	// Setup test server accepting the first request and failing all
+	// following ones with a retryable error
+	var mu sync.Mutex
+	var calls int
+	var received []int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		calls++
+		if calls > 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		gz, err := gzip.NewReader(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			t.Logf("cannot create gzip reader: %v", err)
+			t.Fail()
+			return
+		}
+		scanner := bufio.NewScanner(gz)
+		scanner.Buffer(nil, maxRequestBodySize)
+		for scanner.Scan() {
+			var m azureMonitorMetric
+			if err := json.Unmarshal(scanner.Bytes(), &m); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				t.Logf("cannot unmarshal JSON: %v", err)
+				t.Fail()
+				return
+			}
+			for _, s := range m.Data.BaseData.Series {
+				id, err := strconv.Atoi(s.DimensionValues[0])
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					t.Logf("cannot parse id: %v", err)
+					t.Fail()
+					return
+				}
+				received = append(received, id)
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			t.Logf("cannot read body: %v", err)
+			t.Fail()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	// Setup plugin
+	plugin := AzureMonitor{
+		EndpointURL:          "http://" + ts.Listener.Addr().String(),
+		Region:               "test",
+		ResourceID:           "/test",
+		TimestampLimitPast:   config.Duration(30 * time.Minute),
+		TimestampLimitFuture: config.Duration(5 * time.Minute),
+		Log:                  testutil.Logger{},
+		timeFunc:             func() time.Time { return tref },
+	}
+	require.NoError(t, plugin.Init())
+
+	// Override with testing setup
+	plugin.preparer = autorest.CreatePreparer(autorest.NullAuthorizer{}.WithAuthorization())
+	require.NoError(t, plugin.Connect())
+	defer plugin.Close()
+
+	// Only the metrics of the successful first request must be accepted,
+	// the metric of the failed request must be kept for retrying
+	var writeErr *internal.PartialWriteError
+	require.ErrorAs(t, plugin.Write(input), &writeErr)
+	require.Empty(t, writeErr.MetricsReject)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, 2, calls)
+	require.Len(t, received, 2)
+	slices.Sort(received)
+	slices.Sort(writeErr.MetricsAccept)
+	require.Equal(t, received, writeErr.MetricsAccept)
+}
+
 func TestWriteTimelimits(t *testing.T) {
 	// Set up a fake environment for Authorizer
 	// This used to fake an MSI environment, but since https://github.com/Azure/go-autorest/pull/670/files it's no longer possible,
@@ -362,7 +525,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "too old",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -375,7 +538,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "30 min in the past",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -388,7 +551,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "20 min in the past",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -401,7 +564,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "10 min in the past",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -414,7 +577,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "now",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -427,7 +590,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "1 min in the future",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -440,7 +603,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "2 min in the future",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -453,7 +616,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "4 min in the future",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -466,7 +629,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "5 min in the future",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -479,7 +642,7 @@ func TestWriteTimelimits(t *testing.T) {
 			map[string]string{
 				"status": "too far in the future",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"min":   float64(42),
 				"max":   float64(42),
 				"sum":   float64(42),
@@ -561,7 +724,7 @@ func TestWriteTimelimits(t *testing.T) {
 				status := http.StatusOK
 				scanner := bufio.NewScanner(reader)
 				for scanner.Scan() {
-					var data map[string]interface{}
+					var data map[string]any
 					if err := json.Unmarshal(scanner.Bytes(), &data); err != nil {
 						w.WriteHeader(http.StatusInternalServerError)
 						t.Logf("decoding JSON failed: %v", err)

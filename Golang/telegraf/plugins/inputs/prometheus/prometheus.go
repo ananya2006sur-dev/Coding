@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/alitto/pond/v2"
 	"github.com/prometheus/common/expfmt"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
@@ -58,6 +61,7 @@ type Prometheus struct {
 	MetricVersion        int               `toml:"metric_version"`
 	URLTag               string            `toml:"url_tag"`
 	IgnoreTimestamp      bool              `toml:"ignore_timestamp"`
+	MaxParallelScrapes   uint16            `toml:"max_parallel_scrapes"`
 
 	// Kubernetes service discovery
 	MonitorPods                 bool                `toml:"monitor_kubernetes_pods"`
@@ -66,6 +70,7 @@ type Prometheus struct {
 	PodScrapeInterval           int                 `toml:"pod_scrape_interval"`
 	PodNamespace                string              `toml:"monitor_kubernetes_pods_namespace"`
 	PodNamespaceLabelName       string              `toml:"pod_namespace_label_name"`
+	PodNameLabelName            string              `toml:"pod_name_label_name"`
 	KubernetesServices          []string            `toml:"kubernetes_services"`
 	KubeConfig                  string              `toml:"kube_config"`
 	KubernetesLabelSelector     string              `toml:"kubernetes_label_selector"`
@@ -95,6 +100,7 @@ type Prometheus struct {
 	client      *http.Client
 	headers     map[string]string
 	contentType string
+	pool        pond.Pool
 
 	nsStore          cache.Store
 	nsAnnotationPass []models.TagFilter
@@ -166,6 +172,9 @@ func (p *Prometheus) Init() error {
 		return fmt.Errorf("invalid 'content_type_override' setting %q", p.ContentTypeOverride)
 	}
 
+	// Pool limiting the number of parallel scrapes, zero means no limit
+	p.pool = pond.NewPool(int(p.MaxParallelScrapes))
+
 	// Config processing for node scrape scope for monitor_kubernetes_pods
 	p.isNodeScrapeScope = strings.EqualFold(p.PodScrapeScope, "node")
 	if p.isNodeScrapeScope {
@@ -187,6 +196,14 @@ func (p *Prometheus) Init() error {
 
 	if p.MonitorKubernetesPodsMethod == monitorMethodNone {
 		p.MonitorKubernetesPodsMethod = monitorMethodAnnotations
+	}
+
+	if p.PodNamespaceLabelName == "" {
+		p.PodNamespaceLabelName = "namespace"
+	}
+
+	if p.PodNameLabelName == "" {
+		p.PodNameLabelName = "pod_name"
 	}
 
 	// Parse label and field selectors - will be used to filter pods after cAdvisor call
@@ -290,8 +307,6 @@ func (p *Prometheus) Start(_ telegraf.Accumulator) error {
 }
 
 func (p *Prometheus) Gather(acc telegraf.Accumulator) error {
-	var wg sync.WaitGroup
-
 	allURLs, err := p.getAllURLs()
 	if err != nil {
 		return err
@@ -299,18 +314,22 @@ func (p *Prometheus) Gather(acc telegraf.Accumulator) error {
 
 	p.unregisterStaleStats(allURLs)
 
-	for _, URL := range allURLs {
-		wg.Add(1)
+	// Queue the targets in a fixed order so that, with a limit on parallel
+	// scrapes, each target keeps its position within a collection and its
+	// scrape interval stays regular.
+	tasks := make([]pond.Task, 0, len(allURLs))
+	for _, key := range slices.Sorted(maps.Keys(allURLs)) {
+		target := allURLs[key]
+
 		// Create internal metrics for the URL
-		urlStr := URL.url.String()
+		urlStr := target.url.String()
 		p.statURLs[urlStr] = struct{}{}
 		connectStat := p.Statistics.Register("prometheus", "connection_status", map[string]string{"url": urlStr})
 		gathersTotalSuccessStat := p.Statistics.Register("prometheus", "gathers_total", map[string]string{"url": urlStr, "status": "success"})
 		gathersTotalFailureStat := p.Statistics.Register("prometheus", "gathers_total", map[string]string{"url": urlStr, "status": "failure"})
 
-		go func(serviceURL urlAndAddress) {
-			defer wg.Done()
-			requestFields, tags, err := p.gatherURL(serviceURL, acc)
+		tasks = append(tasks, p.pool.Submit(func() {
+			requestFields, tags, err := p.gatherURL(target, acc)
 			if err != nil {
 				gathersTotalFailureStat.Incr(1)
 				connectStat.Set(0)
@@ -324,10 +343,13 @@ func (p *Prometheus) Gather(acc telegraf.Accumulator) error {
 			if p.EnableRequestMetrics {
 				acc.AddFields("prometheus_request", requestFields, tags)
 			}
-		}(URL)
+		}))
 	}
 
-	wg.Wait()
+	// Wait for all scrapes and report panics recovered by the pool
+	for _, task := range tasks {
+		acc.AddError(task.Wait())
+	}
 
 	return nil
 }
@@ -447,13 +469,9 @@ func (p *Prometheus) getAllURLs() (map[string]urlAndAddress, error) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
 	// add all services collected from consul
-	for k, v := range p.consulServices {
-		allURLs[k] = v
-	}
+	maps.Copy(allURLs, p.consulServices)
 	// add all services collected from http service discovery
-	for k, v := range p.httpServices {
-		allURLs[k] = v
-	}
+	maps.Copy(allURLs, p.httpServices)
 	// loop through all pods scraped via the prometheus annotation on the pods
 	for _, v := range p.kubernetesPods {
 		if namespaceAnnotationMatch(v.namespace, p) {
@@ -484,10 +502,10 @@ func (p *Prometheus) getAllURLs() (map[string]urlAndAddress, error) {
 	return allURLs, nil
 }
 
-func (p *Prometheus) gatherURL(u urlAndAddress, acc telegraf.Accumulator) (map[string]interface{}, map[string]string, error) {
+func (p *Prometheus) gatherURL(u urlAndAddress, acc telegraf.Accumulator) (map[string]any, map[string]string, error) {
 	var req *http.Request
 	var uClient *http.Client
-	requestFields := make(map[string]interface{})
+	requestFields := make(map[string]any)
 	tags := make(map[string]string, len(u.tags)+2)
 	if p.URLTag != "" {
 		tags[p.URLTag] = u.originalURL.String()
@@ -495,9 +513,7 @@ func (p *Prometheus) gatherURL(u urlAndAddress, acc telegraf.Accumulator) (map[s
 	if u.address != "" {
 		tags["address"] = u.address
 	}
-	for k, v := range u.tags {
-		tags[k] = v
-	}
+	maps.Copy(tags, u.tags)
 
 	if u.url.Scheme == "unix" {
 		path := u.url.Query().Get("path")
@@ -655,32 +671,20 @@ func (p *Prometheus) gatherURL(u urlAndAddress, acc telegraf.Accumulator) (map[s
 		return requestFields, tags, fmt.Errorf("error reading metrics for %q: %w", u.url, err)
 	}
 
+	// The parsers already set the value type, so pass the metrics on as they are
 	for _, metric := range metrics {
-		tags := metric.Tags()
 		// strip user and password from URL
 		u.originalURL.User = nil
 		if p.URLTag != "" {
-			tags[p.URLTag] = u.originalURL.String()
+			metric.AddTag(p.URLTag, u.originalURL.String())
 		}
 		if u.address != "" {
-			tags["address"] = u.address
+			metric.AddTag("address", u.address)
 		}
 		for k, v := range u.tags {
-			tags[k] = v
+			metric.AddTag(k, v)
 		}
-
-		switch metric.Type() {
-		case telegraf.Counter:
-			acc.AddCounter(metric.Name(), metric.Fields(), tags, metric.Time())
-		case telegraf.Gauge:
-			acc.AddGauge(metric.Name(), metric.Fields(), tags, metric.Time())
-		case telegraf.Summary:
-			acc.AddSummary(metric.Name(), metric.Fields(), tags, metric.Time())
-		case telegraf.Histogram:
-			acc.AddHistogram(metric.Name(), metric.Fields(), tags, metric.Time())
-		default:
-			acc.AddFields(metric.Name(), metric.Fields(), tags, metric.Time())
-		}
+		acc.AddMetric(metric)
 	}
 
 	return requestFields, tags, nil

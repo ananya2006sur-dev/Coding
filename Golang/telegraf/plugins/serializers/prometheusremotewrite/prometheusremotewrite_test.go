@@ -3,14 +3,19 @@ package prometheusremotewrite
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang/snappy"
+	"github.com/prometheus/client_golang/api"
+	apiv1 "github.com/prometheus/client_golang/api/prometheus/v1"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/prompb"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/metric"
@@ -28,7 +33,7 @@ func BenchmarkRemoteWrite(b *testing.B) {
 				"C":    "D",
 				"A":    "B",
 			},
-			map[string]interface{}{
+			map[string]any{
 				"time_idle": 42.0,
 			},
 			time.Unix(0, 0),
@@ -56,7 +61,7 @@ func TestRemoteWriteSerialize(t *testing.T) {
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{},
+				map[string]any{},
 				time.Unix(0, 0),
 			),
 			expected: []byte(``),
@@ -68,7 +73,7 @@ func TestRemoteWriteSerialize(t *testing.T) {
 				map[string]string{
 					"": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42.0,
 				},
 				time.Unix(0, 0),
@@ -84,7 +89,7 @@ cpu_time_idle 42
 				map[string]string{
 					"host": "example.org",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"time_idle": 42.0,
 				},
 				time.Unix(0, 0),
@@ -101,7 +106,7 @@ cpu_time_idle{host="example.org"} 42
 					"code":   "400",
 					"method": "post",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_requests_total": 3.0,
 				},
 				time.Unix(0, 0),
@@ -119,7 +124,7 @@ http_requests_total{code="400", method="post"} 3
 					"code":   "400",
 					"method": "post",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_requests_total": 3.0,
 				},
 				time.Unix(0, 0),
@@ -137,7 +142,7 @@ http_requests_total{code="400", method="post"} 3
 					"code":   "400",
 					"method": "post",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_requests_total": 3.0,
 				},
 				time.Unix(0, 0),
@@ -152,7 +157,7 @@ http_requests_total{code="400", method="post"} 3
 			metric: metric.New(
 				"prometheus",
 				map[string]string{},
-				map[string]interface{}{
+				map[string]any{
 					"http_request_duration_seconds_sum":   53423,
 					"http_request_duration_seconds_count": 144320,
 				},
@@ -172,16 +177,13 @@ http_request_duration_seconds_bucket{le="+Inf"} 144320
 				map[string]string{
 					"le": "0.5",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"http_request_duration_seconds_bucket": 129389.0,
 				},
 				time.Unix(0, 0),
 				telegraf.Histogram,
 			),
 			expected: []byte(`
-http_request_duration_seconds_count 0
-http_request_duration_seconds_sum 0
-http_request_duration_seconds_bucket{le="+Inf"} 0
 http_request_duration_seconds_bucket{le="0.5"} 129389
 `),
 		},
@@ -220,12 +222,12 @@ func TestRemoteWriteSerializeNegative(t *testing.T) {
 		clog.Clear()
 	}
 
-	m := metric.New("@@!!", nil, map[string]interface{}{"!!": "@@"}, time.Unix(0, 0))
+	m := metric.New("@@!!", nil, map[string]any{"!!": "@@"}, time.Unix(0, 0))
 	_, err := s.Serialize(m)
 	assert("failed to parse metric name \"@@!!_!!\"", err)
 
 	m = metric.New("prometheus", nil,
-		map[string]interface{}{
+		map[string]any{
 			"http_requests_total": "asd",
 		},
 		time.Unix(0, 0),
@@ -238,7 +240,7 @@ func TestRemoteWriteSerializeNegative(t *testing.T) {
 		map[string]string{
 			"le": "0.5",
 		},
-		map[string]interface{}{
+		map[string]any{
 			"http_request_duration_seconds_bucket": "asd",
 		},
 		time.Unix(0, 0),
@@ -253,7 +255,7 @@ func TestRemoteWriteSerializeNegative(t *testing.T) {
 			"code":   "400",
 			"method": "post",
 		},
-		map[string]interface{}{
+		map[string]any{
 			"http_requests_total":        3.0,
 			"http_requests_errors_total": "3.0",
 		},
@@ -266,7 +268,7 @@ func TestRemoteWriteSerializeNegative(t *testing.T) {
 	m = metric.New(
 		"prometheus",
 		map[string]string{"quantile": "0.01a"},
-		map[string]interface{}{
+		map[string]any{
 			"rpc_duration_seconds": 3102.0,
 		},
 		time.Unix(0, 0),
@@ -291,7 +293,7 @@ func TestRemoteWriteSerializeBatch(t *testing.T) {
 					map[string]string{
 						"host": "one.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -301,7 +303,7 @@ func TestRemoteWriteSerializeBatch(t *testing.T) {
 					map[string]string{
 						"host": "two.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -320,7 +322,7 @@ cpu_time_idle{host="two.example.org"} 42
 					map[string]string{
 						"host": "one.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle":  42.0,
 						"time_guest": 42.0,
 					},
@@ -338,7 +340,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_sum":   53423,
 						"http_request_duration_seconds_count": 144320,
 					},
@@ -348,7 +350,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.05"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 24054.0,
 					},
 					time.Unix(0, 0),
@@ -357,7 +359,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.1"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 33444.0,
 					},
 					time.Unix(0, 0),
@@ -366,7 +368,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.2"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 100392.0,
 					},
 					time.Unix(0, 0),
@@ -375,7 +377,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.5"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 129389.0,
 					},
 					time.Unix(0, 0),
@@ -384,7 +386,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "1.0"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 133988.0,
 					},
 					time.Unix(0, 0),
@@ -393,7 +395,7 @@ cpu_time_idle{host="one.example.org"} 42
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "+Inf"},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_bucket": 144320.0,
 					},
 					time.Unix(0, 0),
@@ -417,7 +419,7 @@ http_request_duration_seconds_bucket{le="1"} 133988
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds_sum":   1.7560473e+07,
 						"rpc_duration_seconds_count": 2693,
 					},
@@ -427,7 +429,7 @@ http_request_duration_seconds_bucket{le="1"} 133988
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.01"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 3102.0,
 					},
 					time.Unix(0, 0),
@@ -436,7 +438,7 @@ http_request_duration_seconds_bucket{le="1"} 133988
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.05"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 3272.0,
 					},
 					time.Unix(0, 0),
@@ -445,7 +447,7 @@ http_request_duration_seconds_bucket{le="1"} 133988
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.5"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 4773.0,
 					},
 					time.Unix(0, 0),
@@ -454,7 +456,7 @@ http_request_duration_seconds_bucket{le="1"} 133988
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.9"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 9001.0,
 					},
 					time.Unix(0, 0),
@@ -463,7 +465,7 @@ http_request_duration_seconds_bucket{le="1"} 133988
 				metric.New(
 					"prometheus",
 					map[string]string{"quantile": "0.99"},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds": 76656.0,
 					},
 					time.Unix(0, 0),
@@ -486,7 +488,7 @@ rpc_duration_seconds{quantile="0.99"} 76656
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 43.0,
 					},
 					time.Unix(1, 0),
@@ -494,7 +496,7 @@ rpc_duration_seconds{quantile="0.99"} 76656
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -512,7 +514,7 @@ cpu_time_idle 43
 					map[string]string{
 						"host": "one.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 1.0,
 					},
 					time.Unix(0, 0),
@@ -522,7 +524,7 @@ cpu_time_idle 43
 					map[string]string{
 						"host": "one.example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 2.0,
 					},
 					time.Unix(1, 0),
@@ -539,7 +541,7 @@ cpu_time_idle{host="one.example.org"} 2
 				metric.New(
 					"cpu::xyzzy",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -555,7 +557,7 @@ cpu::xyzzy_time_idle 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time:idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -573,7 +575,7 @@ cpu_time:idle 42
 					map[string]string{
 						"host-name": "example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -591,7 +593,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"host:name": "example.org",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -607,7 +609,7 @@ cpu_time_idle{host_name="example.org"} 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 						"cpu":       "cpu0",
 					},
@@ -625,7 +627,7 @@ cpu_time_idle 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 						"cpu":       "cpu0",
 					},
@@ -645,7 +647,7 @@ cpu_time_idle{cpu="cpu0"} 42
 					map[string]string{
 						"cpu": "cpu0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 						"cpu":       "cpu1",
 					},
@@ -663,7 +665,7 @@ cpu_time_idle{cpu="cpu0"} 42
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"host:name": "example.org",
 						"time_idle": 42.0,
 					},
@@ -682,7 +684,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu0",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  8106.04,
 						"time_system": 26271.4,
 						"time_user":   92904.33,
@@ -694,7 +696,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu1",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  8181.63,
 						"time_system": 25351.49,
 						"time_user":   96912.57,
@@ -706,7 +708,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu2",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  7470.04,
 						"time_system": 24998.43,
 						"time_user":   96034.08,
@@ -718,7 +720,7 @@ cpu_time_idle{host_name="example.org"} 42
 					map[string]string{
 						"cpu": "cpu3",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_guest":  7517.95,
 						"time_system": 24970.82,
 						"time_user":   94148,
@@ -747,7 +749,7 @@ cpu_time_user{cpu="cpu3"} 94148
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"rpc_duration_seconds_sum":   1.7560473e+07,
 						"rpc_duration_seconds_count": 2693,
 					},
@@ -769,7 +771,7 @@ rpc_duration_seconds_sum 17560473
 					map[string]string{
 						"cpu": "",
 					},
-					map[string]interface{}{
+					map[string]any{
 						"time_idle": 42.0,
 					},
 					time.Unix(0, 0),
@@ -811,13 +813,13 @@ func TestRemoteWriteAccumulateSamples(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{"host": "one.example.org"},
-					map[string]interface{}{"time_idle": 1.0},
+					map[string]any{"time_idle": 1.0},
 					time.Unix(0, 0),
 				),
 				metric.New(
 					"cpu",
 					map[string]string{"host": "one.example.org"},
-					map[string]interface{}{"time_idle": 2.0},
+					map[string]any{"time_idle": 2.0},
 					time.Unix(1, 0),
 				),
 			},
@@ -840,13 +842,13 @@ func TestRemoteWriteAccumulateSamples(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{"time_idle": 1.0},
+					map[string]any{"time_idle": 1.0},
 					time.Unix(1, 0),
 				),
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{"time_idle": 2.0},
+					map[string]any{"time_idle": 2.0},
 					time.Unix(1, 0),
 				),
 			},
@@ -863,13 +865,13 @@ func TestRemoteWriteAccumulateSamples(t *testing.T) {
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{"time_idle": 1.0},
+					map[string]any{"time_idle": 1.0},
 					time.Unix(1, 0),
 				),
 				metric.New(
 					"cpu",
 					map[string]string{},
-					map[string]interface{}{"time_idle": 2.0},
+					map[string]any{"time_idle": 2.0},
 					time.Unix(0, 0),
 				),
 			},
@@ -886,14 +888,14 @@ func TestRemoteWriteAccumulateSamples(t *testing.T) {
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.05"},
-					map[string]interface{}{"http_request_duration_seconds_bucket": 0.0},
+					map[string]any{"http_request_duration_seconds_bucket": 0.0},
 					time.Unix(1, 0),
 					telegraf.Histogram,
 				),
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_count": 0.0,
 						"http_request_duration_seconds_sum":   0.0,
 					},
@@ -903,14 +905,14 @@ func TestRemoteWriteAccumulateSamples(t *testing.T) {
 				metric.New(
 					"prometheus",
 					map[string]string{"le": "0.05"},
-					map[string]interface{}{"http_request_duration_seconds_bucket": 3.0},
+					map[string]any{"http_request_duration_seconds_bucket": 3.0},
 					time.Unix(2, 0),
 					telegraf.Histogram,
 				),
 				metric.New(
 					"prometheus",
 					map[string]string{},
-					map[string]interface{}{
+					map[string]any{
 						"http_request_duration_seconds_count": 5.0,
 						"http_request_duration_seconds_sum":   7.0,
 					},
@@ -973,12 +975,201 @@ func TestRemoteWriteAccumulateSamples(t *testing.T) {
 	}
 }
 
+func TestRemoteWriteHistogramSplitAcrossBatches(t *testing.T) {
+	// A scrape can be cut into several batches by the agent, so the
+	// buckets of a histogram may arrive in a different batch than its
+	// count and sum. The serializer must only write the values it
+	// received and not fill in the rest of the histogram.
+	batches := [][]telegraf.Metric{
+		{
+			metric.New(
+				"prometheus",
+				map[string]string{"handler": "x"},
+				map[string]any{
+					"http_request_duration_seconds_count": 6.0,
+					"http_request_duration_seconds_sum":   0.114,
+				},
+				time.Unix(1, 0),
+				telegraf.Histogram,
+			),
+			metric.New(
+				"prometheus",
+				map[string]string{"handler": "x", "le": "0.1"},
+				map[string]any{"http_request_duration_seconds_bucket": 6.0},
+				time.Unix(1, 0),
+				telegraf.Histogram,
+			),
+		},
+		{
+			metric.New(
+				"prometheus",
+				map[string]string{"handler": "x", "le": "+Inf"},
+				map[string]any{"http_request_duration_seconds_bucket": 6.0},
+				time.Unix(1, 0),
+				telegraf.Histogram,
+			),
+		},
+	}
+	expected := [][]prompb.TimeSeries{
+		{
+			{
+				Labels: []prompb.Label{
+					{Name: "__name__", Value: "http_request_duration_seconds_count"},
+					{Name: "handler", Value: "x"},
+				},
+				Samples: []prompb.Sample{{Value: 6, Timestamp: 1000}},
+			},
+			{
+				Labels: []prompb.Label{
+					{Name: "__name__", Value: "http_request_duration_seconds_sum"},
+					{Name: "handler", Value: "x"},
+				},
+				Samples: []prompb.Sample{{Value: 0.114, Timestamp: 1000}},
+			},
+			{
+				Labels: []prompb.Label{
+					{Name: "__name__", Value: "http_request_duration_seconds_bucket"},
+					{Name: "handler", Value: "x"},
+					{Name: "le", Value: "+Inf"},
+				},
+				Samples: []prompb.Sample{{Value: 6, Timestamp: 1000}},
+			},
+			{
+				Labels: []prompb.Label{
+					{Name: "__name__", Value: "http_request_duration_seconds_bucket"},
+					{Name: "handler", Value: "x"},
+					{Name: "le", Value: "0.1"},
+				},
+				Samples: []prompb.Sample{{Value: 6, Timestamp: 1000}},
+			},
+		},
+		{
+			{
+				Labels: []prompb.Label{
+					{Name: "__name__", Value: "http_request_duration_seconds_bucket"},
+					{Name: "handler", Value: "x"},
+					{Name: "le", Value: "+Inf"},
+				},
+				Samples: []prompb.Sample{{Value: 6, Timestamp: 1000}},
+			},
+		},
+	}
+
+	s := &Serializer{
+		Log:         &testutil.CaptureLogger{},
+		SortMetrics: true,
+	}
+	for i, batch := range batches {
+		data, err := s.SerializeBatch(batch)
+		require.NoError(t, err)
+
+		actual, err := prompbToTimeseries(data)
+		require.NoError(t, err)
+		require.Equal(t, expected[i], actual)
+	}
+}
+
+func TestRemoteWriteHistogramSplitAcrossBatchesIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	container := testutil.Container{
+		Image:        "prom/prometheus",
+		ExposedPorts: []string{"9090"},
+		Cmd: []string{
+			"--config.file=/etc/prometheus/prometheus.yml",
+			"--storage.tsdb.path=/prometheus",
+			"--web.enable-remote-write-receiver",
+		},
+		WaitingFor: wait.ForAll(
+			wait.ForMappedPort("9090"),
+			wait.ForLog("Server is ready to receive web requests."),
+		),
+	}
+	require.NoError(t, container.Start(), "failed to start container")
+	defer container.Terminate()
+	addr := "http://" + container.Address + ":" + container.Ports["9090"]
+
+	// Write a histogram whose +Inf bucket arrives in a second batch, each
+	// batch being a separate remote-write request
+	ts := time.Now()
+	batches := [][]telegraf.Metric{
+		{
+			metric.New(
+				"prometheus",
+				map[string]string{"handler": "x"},
+				map[string]any{
+					"http_request_duration_seconds_count": 6.0,
+					"http_request_duration_seconds_sum":   0.114,
+				},
+				ts,
+				telegraf.Histogram,
+			),
+			metric.New(
+				"prometheus",
+				map[string]string{"handler": "x", "le": "0.1"},
+				map[string]any{"http_request_duration_seconds_bucket": 6.0},
+				ts,
+				telegraf.Histogram,
+			),
+		},
+		{
+			metric.New(
+				"prometheus",
+				map[string]string{"handler": "x", "le": "+Inf"},
+				map[string]any{"http_request_duration_seconds_bucket": 6.0},
+				ts,
+				telegraf.Histogram,
+			),
+		},
+	}
+
+	s := &Serializer{Log: &testutil.CaptureLogger{}}
+	for _, batch := range batches {
+		data, err := s.SerializeBatch(batch)
+		require.NoError(t, err)
+
+		req, err := http.NewRequest(http.MethodPost, addr+"/api/v1/write", bytes.NewBuffer(data))
+		require.NoError(t, err)
+		req.Header.Set("Content-Encoding", "snappy")
+		req.Header.Set("Content-Type", "application/x-protobuf")
+		req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
+		require.Equalf(t, http.StatusNoContent, resp.StatusCode, "write rejected: %s", body)
+	}
+
+	// Every series must hold the value of its own metric
+	client, err := api.NewClient(api.Config{Address: addr})
+	require.NoError(t, err)
+	result, _, _, err := apiv1.NewAPI(client).Query(t.Context(), `{__name__=~"http_request_duration_seconds_.*"}`, ts)
+	require.NoError(t, err)
+	vector, ok := result.(model.Vector)
+	require.Truef(t, ok, "unexpected result type %T", result)
+
+	expected := map[string]float64{
+		`http_request_duration_seconds_bucket{handler="x", le="+Inf"}`: 6,
+		`http_request_duration_seconds_bucket{handler="x", le="0.1"}`:  6,
+		`http_request_duration_seconds_count{handler="x"}`:             6,
+		`http_request_duration_seconds_sum{handler="x"}`:               0.114,
+	}
+	actual := make(map[string]float64, len(vector))
+	for _, sample := range vector {
+		actual[sample.Metric.String()] = float64(sample.Value)
+	}
+	require.Equal(t, expected, actual)
+}
+
 func TestRemoteWriteAccumulateNativeHistograms(t *testing.T) {
 	nativeHistogram := func(timestamp time.Time, count float64) telegraf.Metric {
 		return metric.New(
 			"rpc_duration_seconds",
 			map[string]string{"host": "example.org"},
-			map[string]interface{}{
+			map[string]any{
 				"count":                  count,
 				"sum":                    float64(10),
 				"schema":                 int64(0),
@@ -1022,7 +1213,7 @@ func TestRemoteWriteNativeHistogramNameCollision(t *testing.T) {
 	nativeHistogram := metric.New(
 		"rpc_duration_seconds",
 		map[string]string{"host": "example.org"},
-		map[string]interface{}{
+		map[string]any{
 			"count":                  float64(20),
 			"sum":                    float64(10),
 			"schema":                 int64(0),
@@ -1040,7 +1231,7 @@ func TestRemoteWriteNativeHistogramNameCollision(t *testing.T) {
 	classic := metric.New(
 		"prometheus",
 		map[string]string{"host": "example.org"},
-		map[string]interface{}{"rpc_duration_seconds": 42.0},
+		map[string]any{"rpc_duration_seconds": 42.0},
 		time.Unix(2, 0),
 	)
 
@@ -1093,7 +1284,7 @@ func TestRemoteWriteSerializeNativeHistogram(t *testing.T) {
 					"host": "example.org",
 					"node": "node1",
 				},
-				map[string]interface{}{
+				map[string]any{
 					"count":                  float64(20),
 					"sum":                    float64(10),
 					"schema":                 int64(0),

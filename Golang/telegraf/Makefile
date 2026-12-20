@@ -9,7 +9,7 @@ tag := $(shell git describe --exact-match --tags 2>/dev/null)
 branch := $(shell git rev-parse --abbrev-ref HEAD)
 commit := $(shell git rev-parse --short=8 HEAD)
 
-RELEASE := false
+RELEASE ?= false
 ifdef NIGHTLY
 	version := $(next_version)
 	rpm_version := nightly
@@ -76,7 +76,7 @@ help:
 	@echo '  all          - download dependencies and compile telegraf binary'
 	@echo '  config       - generate the config from current repo state'
 	@echo '  deps         - download dependencies'
-	@echo '  docs         - embed sample-configurations into READMEs'
+	@echo '  docs         - generate CLI documentation and embed sample-configurations into READMEs'
 	@echo '  telegraf     - compile telegraf binary'
 	@echo '  test         - run short unit tests'
 	@echo '  fmt          - format source files'
@@ -108,6 +108,7 @@ version:
 	@echo $(version)-$(commit)
 
 build_tools:
+	$(HOSTGO) build -o ./tools/cli_docs/cli_docs$(EXEEXT) ./tools/cli_docs
 	$(HOSTGO) build -o ./tools/custom_builder/custom_builder$(EXEEXT) ./tools/custom_builder
 	$(HOSTGO) build -o ./tools/license_checker/license_checker$(EXEEXT) ./tools/license_checker
 	$(HOSTGO) build -o ./tools/readme_config_includer/generator$(EXEEXT) ./tools/readme_config_includer/generator.go
@@ -124,7 +125,10 @@ config:
 	$(HOSTGO) run ./cmd/telegraf config > etc/telegraf.conf
 
 .PHONY: docs
-docs: build_tools embed_readme_common embed_readme_inputs embed_readme_outputs embed_readme_processors embed_readme_aggregators embed_readme_secretstores
+docs: build_tools embed_readme_common embed_readme_inputs embed_readme_outputs embed_readme_processors embed_readme_aggregators embed_readme_secretstores cli_docs
+
+cli_docs: build_tools
+	./tools/cli_docs/cli_docs$(EXEEXT) docs/COMMANDS_AND_FLAGS.md
 
 .PHONY: build
 build:
@@ -173,7 +177,7 @@ vet:
 .PHONY: lint-install
 lint-install:
 	@echo "Installing golangci-lint"
-	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.1
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
 	@echo "Installing markdownlint"
 	npm install -g markdownlint-cli
@@ -228,6 +232,8 @@ clean:
 	rm -rf build
 	rm -rf cmd/telegraf/resource.syso
 	rm -rf cmd/telegraf/versioninfo.json
+	rm -f tools/cli_docs/cli_docs
+	rm -f tools/cli_docs/cli_docs.exe
 	rm -rf tools/config_includer/generator
 	rm -rf tools/config_includer/generator.exe
 	rm -rf tools/custom_builder/custom_builder
@@ -250,8 +256,8 @@ plugins/parsers/influx/machine.go: plugins/parsers/influx/machine.go.rl
 
 .PHONY: ci
 ci:
-	docker build -t quay.io/influxdb/telegraf-ci:1.26.5 - < scripts/ci.docker
-	docker push quay.io/influxdb/telegraf-ci:1.26.5
+	docker build -t quay.io/influxdb/telegraf-ci:1.27.5 - < scripts/ci.docker
+	docker push quay.io/influxdb/telegraf-ci:1.27.5
 
 .PHONY: install
 install: $(buildbin)
@@ -352,7 +358,7 @@ $(include_packages):
 
 	@mkdir -p $(pkgdir)
 
-	@if [ "$(RELEASE)" = "true" ]; then \
+	@if [ "$(RELEASE)" = "true" ] && [ -n "$(filter %.tar.gz %.zip,$@)" ]; then \
 	    echo "Updating security info for $(version)_$(basename $(basename $@))..." && \
 		$(HOSTGO) install golang.org/x/vuln/cmd/govulncheck@v1.7.0 && \
 		$(MAKE) build && \

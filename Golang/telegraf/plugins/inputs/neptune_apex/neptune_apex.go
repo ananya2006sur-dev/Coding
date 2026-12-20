@@ -64,6 +64,13 @@ func (*NeptuneApex) SampleConfig() string {
 	return sampleConfig
 }
 
+func (n *NeptuneApex) Init() error {
+	n.httpClient = &http.Client{
+		Timeout: time.Duration(n.ResponseTimeout),
+	}
+	return nil
+}
+
 func (n *NeptuneApex) Gather(acc telegraf.Accumulator) error {
 	var wg sync.WaitGroup
 	for _, server := range n.Servers {
@@ -95,7 +102,7 @@ func parseXML(acc telegraf.Accumulator, data []byte) error {
 		return fmt.Errorf("unable to unmarshal XML: %w\nXML DATA: %q", err, data)
 	}
 
-	mainFields := map[string]interface{}{
+	mainFields := map[string]any{
 		"serial": r.Serial,
 	}
 	var reportTime time.Time
@@ -130,7 +137,7 @@ func parseXML(acc telegraf.Accumulator, data []byte) error {
 			"software":  r.SoftwareVersion,
 			"hardware":  r.HardwareVersion,
 		}
-		fields := map[string]interface{}{
+		fields := map[string]any{
 			"state": o.State,
 		}
 		// Find Amp and Watt probes and add them as fields.
@@ -190,7 +197,7 @@ func parseXML(acc telegraf.Accumulator, data []byte) error {
 			acc.AddError(fmt.Errorf("cannot convert string value %q to float64: %w", p.Value, err))
 			continue
 		}
-		fields := map[string]interface{}{
+		fields := map[string]any{
 			"value": value,
 		}
 		tags := map[string]string{
@@ -263,9 +270,7 @@ func (n *NeptuneApex) sendRequest(server string) ([]byte, error) {
 func init() {
 	inputs.Add("neptune_apex", func() telegraf.Input {
 		return &NeptuneApex{
-			httpClient: &http.Client{
-				Timeout: 5 * time.Second,
-			},
+			ResponseTimeout: config.Duration(5 * time.Second),
 		}
 	})
 }

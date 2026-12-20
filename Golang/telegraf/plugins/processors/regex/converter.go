@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 
 	"github.com/influxdata/telegraf"
 	"github.com/influxdata/telegraf/filter"
@@ -71,11 +72,8 @@ func (c *converter) setup(ct converterType, log telegraf.Logger) error {
 		if c.ResultKey == "" && c.Replacement == "" {
 			groups := c.re.SubexpNames()
 			allNamed := len(groups) > 1
-			for _, g := range groups[1:] {
-				if g == "" {
-					allNamed = false
-					break
-				}
+			if slices.Contains(groups[1:], "") {
+				allNamed = false
 			}
 			if allNamed {
 				log.Debugf("%s: Using named-group mode...", ct)
@@ -117,7 +115,9 @@ func (c *converter) setup(ct converterType, log telegraf.Logger) error {
 }
 
 func (c *converter) applyTags(m telegraf.Metric) {
-	for _, tag := range m.TagList() {
+	// Range over a copy, because AddTag inserts into the sorted slice returned
+	// by TagList and would shift the tags not yet visited.
+	for _, tag := range slices.Clone(m.TagList()) {
 		if !c.filter.Match(tag.Key) || !c.re.MatchString(tag.Value) {
 			continue
 		}

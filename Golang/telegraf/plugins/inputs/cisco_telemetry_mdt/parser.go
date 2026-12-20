@@ -20,7 +20,7 @@ type parser struct {
 	includeDelete bool
 	aliases       map[string]string
 	extraTags     map[string]map[string]bool
-	propMap       map[string]func(*telemetry.TelemetryField) interface{}
+	propMap       map[string]func(*telemetry.TelemetryField) any
 	nxpathMap     map[string]map[string]string // per path map
 
 	log telegraf.Logger
@@ -37,7 +37,7 @@ type state struct {
 	isEvent     bool
 
 	extraTags map[string]map[string]bool
-	propMap   map[string]func(*telemetry.TelemetryField) interface{}
+	propMap   map[string]func(*telemetry.TelemetryField) any
 	nxpathMap map[string]string // per path map
 
 	grouper *metric.SeriesGrouper
@@ -48,7 +48,7 @@ func newParser(includeDelete bool, aliases, dmes map[string]string, embeddedTags
 		includeDelete: includeDelete,
 		aliases:       make(map[string]string, len(aliases)),
 		extraTags:     make(map[string]map[string]bool),
-		propMap:       make(map[string]func(field *telemetry.TelemetryField) interface{}, len(dmes)+4),
+		propMap:       make(map[string]func(field *telemetry.TelemetryField) any, len(dmes)+4),
 		nxpathMap:     createDatabase(),
 		warned:        make(map[string]bool),
 		log:           log,
@@ -366,29 +366,37 @@ func (s *state) parseDME(fields []*telemetry.TelemetryField, prefix string, pare
 }
 
 func (s *state) parseEvents(events []*telemetry.TelemetryField, prefix string, parentTags map[string]string, timestamp time.Time) []error {
-	var attrs *telemetry.TelemetryField
+	var attrFields []*telemetry.TelemetryField
 	if events[0] != nil && len(events[0].Fields) >= 2 {
-		var attrFields []*telemetry.TelemetryField
 		if events[0].Fields[0].Name == "subscriptionId" && len(events[0].Fields[1].Fields) > 0 {
 			attrFields = events[0].Fields[1].Fields
 		} else if events[0].Fields[1].Name == "subscriptionId" {
 			attrFields = events[0].Fields[0].Fields
 		}
-		valid := len(attrFields) > 0 && len(attrFields[0].Fields) > 0 && len(attrFields[0].Fields[0].Fields) > 0
-		valid = valid && len(attrFields[0].Fields[0].Fields[0].Fields) > 0
-		valid = valid && len(attrFields[0].Fields[0].Fields[0].Fields[0].Fields) > 0
-		if valid {
-			attrs = attrFields[0].Fields[0].Fields[0].Fields[0].Fields[0]
+	}
+
+	// Parse the attribute subfields of all events, the events share the same
+	// timestamp so add the event number as tag to keep them apart
+	var errs []error //nolint:prealloc // We expect errors to be empty by default
+	var found bool
+	for i, event := range attrFields {
+		valid := len(event.Fields) > 0 && len(event.Fields[0].Fields) > 0
+		valid = valid && len(event.Fields[0].Fields[0].Fields) > 0
+		valid = valid && len(event.Fields[0].Fields[0].Fields[0].Fields) > 0
+		if !valid {
+			continue
 		}
+		found = true
+
+		tags := maps.Clone(parentTags)
+		tags["row_number"] = strconv.FormatInt(int64(i), 10)
+		attrs := event.Fields[0].Fields[0].Fields[0].Fields[0]
+		errs = append(errs, s.parseDME(attrs.Fields, prefix, tags, timestamp)...)
+	}
+	if found {
+		return errs
 	}
 
-	// Parse the attribute subfields according to their class
-	if attrs != nil {
-		return s.parseDME(attrs.Fields, prefix, parentTags, timestamp)
-	}
-
-	//nolint:prealloc // We expect errors to be empty by default
-	var errs []error
 	for _, sub := range events {
 		errs = append(errs, s.parseClassAttributeField(sub, parentTags, timestamp)...)
 	}
@@ -431,7 +439,7 @@ func (s *state) parseRib(fields []*telemetry.TelemetryField, parentTags map[stri
 	// values to the correct series through the series grouper
 	var nextHopFields []*telemetry.TelemetryField
 	tags := maps.Clone(parentTags)
-	metricFields := make(map[string]interface{}, len(fields))
+	metricFields := make(map[string]any, len(fields))
 	for _, subfield := range fields {
 		switch subfield.Name {
 		case "vrfName", "address", "maskLen":
@@ -489,7 +497,7 @@ func (s *state) parseMicroburst(fields []*telemetry.TelemetryField, parentTags m
 
 		// Collect the tags and metricFields first as the tags must be complete for
 		// assigning the  field values to the correct series
-		metricFields := make(map[string]interface{}, len(subfield.Fields))
+		metricFields := make(map[string]any, len(subfield.Fields))
 		for _, subf := range subfield.Fields {
 			switch subf.Name {
 			case "sourceName":

@@ -49,7 +49,7 @@ to use them.
   # endpoint = "opc.tcp://localhost:4840"
   #
   ## Maximum time allowed to establish a connect to the endpoint.
-  # connect_timeout = "10s"
+  # connect_timeout = "5s"
   #
   ## Behavior when we fail to connect to the endpoint on initialization. Valid options are:
   ##     "error": throw an error and exits Telegraf
@@ -58,7 +58,7 @@ to use them.
   # connect_fail_behavior = "error"
   #
   ## Maximum time allowed for a request over the established connection.
-  # request_timeout = "5s"
+  # request_timeout = "10s"
   #
   # Maximum time that a session shall remain open without activity.
   # session_timeout = "20m"
@@ -291,9 +291,9 @@ to use them.
   ## Event nodes support both 'id' string format and individual fields.
   # [[inputs.opcua_listener.events]]
   #   ## Polling interval for data collection
-  #   # sampling_interval = "10s"
+  #   # sampling_interval = "0s"
   #   ## Size of the notification queue
-  #   # queue_size = 10
+  #   # queue_size = 0
   #   ## Node parameter defaults for node definitions below (used when id is not specified)
   #   # namespace = ""
   #   # identifier_type = ""
@@ -369,7 +369,8 @@ to use them.
   #  ## subscription. With a large number of nodes the registration request can exceed
   #  ## the server's maximum message size and cause the subscription to fail (e.g.
   #  ## "BadTcpMessageTooLarge"). Splitting the registration into smaller batches avoids
-  #  ## this. 0 (the default) registers all items in a single request.
+  #  ## this. The server's MaxMonitoredItemsPerCall limit is always respected, this
+  #  ## setting can only lower it. 0 (the default) applies the server limit only.
   #  # monitored_items_batch_size = 0
 ```
 
@@ -493,11 +494,11 @@ This example group configuration has three groups with two nodes each:
     namespace = "3"
     identifier_type = "i"
     default_tags = { group1_tag = "val1" }
-    [[inputs.opcua.group.nodes]]
+    [[inputs.opcua_listener.group.nodes]]
       name = "name"
       identifier = "1001"
       default_tags = { node1_tag = "val2" }
-    [[inputs.opcua.group.nodes]]
+    [[inputs.opcua_listener.group.nodes]]
       name = "name"
       identifier = "1002"
       default_tags = {node1_tag = "val3"}
@@ -508,11 +509,11 @@ This example group configuration has three groups with two nodes each:
     namespace = "3"
     identifier_type = "i"
     default_tags = { group2_tag = "val3" }
-    [[inputs.opcua.group.nodes]]
+    [[inputs.opcua_listener.group.nodes]]
       name = "saw"
       identifier = "1003"
       default_tags = { node2_tag = "val4" }
-    [[inputs.opcua.group.nodes]]
+    [[inputs.opcua_listener.group.nodes]]
       name = "sin"
       identifier = "1004"
 

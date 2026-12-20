@@ -379,8 +379,8 @@ func TestPubSub_WriteGzipSingle(t *testing.T) {
 
 	//nolint:lll // Long data line would not benefit from wrapping
 	expected := map[string]string{
-		"value_1": "1f8b080000096e8800ff003500caff746573742c746167313d76616c7565312076616c75653d2276616c75655f312220313235373839343030303030303030303030300a03001da5187935000000",
-		"value_2": "1f8b080000096e8800ff003500caff746573742c746167313d76616c7565312076616c75653d2276616c75655f322220313235373839343030303030303030303030300a0300209cfd0f35000000",
+		"value_1": "1f8b08000000000000ff003500caff746573742c746167313d76616c7565312076616c75653d2276616c75655f312220313235373839343030303030303030303030300a03001da5187935000000",
+		"value_2": "1f8b08000000000000ff003500caff746573742c746167313d76616c7565312076616c75653d2276616c75655f322220313235373839343030303030303030303030300a0300209cfd0f35000000",
 	}
 	for name, e := range expected {
 		msg := tpc.published[name]
@@ -428,8 +428,8 @@ func TestPubSub_WriteGzipAndBase64Single(t *testing.T) {
 
 	//nolint:lll // Long data line would not benefit from wrapping
 	expected := map[string]string{
-		"value_1": "1f8b080000096e8800ff004800b7ff6447567a644378305957637850585a686248566c4d534232595778315a543069646d4673645756664d5349674d5449314e7a67354e4441774d4441774d4441774d4441774d416f3d03005ec5b25d48000000",
-		"value_2": "1f8b080000096e8800ff004800b7ff6447567a644378305957637850585a686248566c4d534232595778315a543069646d4673645756664d6949674d5449314e7a67354e4441774d4441774d4441774d4441774d416f3d030005c3b0de48000000",
+		"value_1": "1f8b08000000000000ff004800b7ff6447567a644378305957637850585a686248566c4d534232595778315a543069646d4673645756664d5349674d5449314e7a67354e4441774d4441774d4441774d4441774d416f3d03005ec5b25d48000000",
+		"value_2": "1f8b08000000000000ff004800b7ff6447567a644378305957637850585a686248566c4d534232595778315a543069646d4673645756664d6949674d5449314e7a67354e4441774d4441774d4441774d4441774d416f3d030005c3b0de48000000",
 	}
 	for name, e := range expected {
 		msg := tpc.published[name]
@@ -515,10 +515,7 @@ func (t *stubTopic) SetPublishSettings(settings pubsub.PublishSettings) {
 	t.Settings = settings
 	t.bundler = bundler.NewBundler(&bundledMsg{}, t.sendBundle())
 	t.bundler.DelayThreshold = 10 * time.Second
-	t.bundler.BundleCountThreshold = t.Settings.CountThreshold
-	if t.bundler.BundleCountThreshold > pubsub.MaxPublishRequestCount {
-		t.bundler.BundleCountThreshold = pubsub.MaxPublishRequestCount
-	}
+	t.bundler.BundleCountThreshold = min(t.Settings.CountThreshold, pubsub.MaxPublishRequestCount)
 	t.bundler.BundleByteThreshold = t.Settings.ByteThreshold
 	t.bundler.BundleByteLimit = pubsub.MaxPublishRequestBytes
 	t.bundler.HandlerLimit = 25 * runtime.GOMAXPROCS(0)
@@ -535,8 +532,8 @@ func (r *stubResult) Get(ctx context.Context) (string, error) {
 	}
 }
 
-func (t *stubTopic) sendBundle() func(items interface{}) {
-	return func(items interface{}) {
+func (t *stubTopic) sendBundle() func(items any) {
+	return func(items any) {
 		t.bLock.Lock()
 		defer t.bLock.Unlock()
 

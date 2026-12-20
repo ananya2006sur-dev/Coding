@@ -8,7 +8,6 @@ import (
 	"time"
 
 	dto "github.com/prometheus/client_model/go"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/influxdata/telegraf"
 )
@@ -48,10 +47,13 @@ type quantile struct {
 	value    float64
 }
 
+// histogram collects the parts of a classic histogram. The count and sum
+// are nil until a metric carrying them was added, as a batch may contain the
+// buckets only.
 type histogram struct {
 	buckets []bucket
-	count   uint64
-	sum     float64
+	count   *uint64
+	sum     *float64
 }
 
 func (h *histogram) merge(b bucket) {
@@ -64,10 +66,12 @@ func (h *histogram) merge(b bucket) {
 	h.buckets = append(h.buckets, b)
 }
 
+// summary collects the parts of a summary. The count and sum are nil until a
+// metric carrying them was added, as a batch may contain the quantiles only.
 type summary struct {
 	quantiles []quantile
-	count     uint64
-	sum       float64
+	count     *uint64
+	sum       *float64
 }
 
 func (s *summary) merge(q quantile) {
@@ -130,11 +134,11 @@ func hasLabel(name string, labels []labelPair) bool {
 	return false
 }
 
-func (c *Collection) createLabels(metric telegraf.Metric) []labelPair {
+func (c *Collection) createLabels(metric telegraf.Metric, valueType telegraf.ValueType) []labelPair {
 	labels := make([]labelPair, 0, len(metric.TagList()))
 	for _, tag := range metric.TagList() {
 		// Ignore special tags for histogram and summary types.
-		switch metric.Type() {
+		switch valueType {
 		case telegraf.Histogram:
 			if tag.Key == "le" {
 				continue
@@ -190,14 +194,28 @@ func (c *Collection) createLabels(metric telegraf.Metric) []labelPair {
 
 // Add adds a metric to the collection. It will create a new entry if the metric is not already present.
 func (c *Collection) Add(m telegraf.Metric, now time.Time) {
-	labels := c.createLabels(m)
+	labels := c.createLabels(m, m.Type())
 	for _, field := range m.FieldList() {
 		metricName := MetricName(m.Name(), field.Key, m.Type())
 		metricName, ok := c.sanitizeMetricName(metricName)
 		if !ok {
 			continue
 		}
+
+		// Determine the metric type
 		metricType := c.config.TypeMappings.DetermineType(metricName, m)
+		fieldLabels := labels
+		if metricType != m.Type() {
+			metricName = MetricName(m.Name(), field.Key, metricType)
+			if metricName, ok = c.sanitizeMetricName(metricName); !ok {
+				continue
+			}
+
+			// Special tags like "le" or "quantile" must be kept as labels if
+			// the type changes, e.g. from histogram to gauge, to keep the
+			// resulting series distinct.
+			fieldLabels = c.createLabels(m, metricType)
+		}
 
 		family := metricFamily{
 			name: metricName,
@@ -213,7 +231,7 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 			c.entries[family] = singleEntry
 		}
 
-		metricKey := makeMetricKey(labels)
+		metricKey := makeMetricKey(fieldLabels)
 
 		existingMetric, ok := singleEntry.metrics[metricKey]
 		if ok {
@@ -225,7 +243,7 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 			}
 		}
 
-		switch m.Type() {
+		switch metricType {
 		case telegraf.Counter:
 			fallthrough
 		case telegraf.Gauge:
@@ -237,7 +255,7 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 			}
 
 			existingMetric = &promMetric{
-				labels:  labels,
+				labels:  fieldLabels,
 				time:    m.Time(),
 				addTime: now,
 				scaler:  &scaler{value: value},
@@ -247,7 +265,7 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 		case telegraf.Histogram:
 			if existingMetric == nil {
 				existingMetric = &promMetric{
-					labels:    labels,
+					labels:    fieldLabels,
 					time:      m.Time(),
 					addTime:   now,
 					histogram: &histogram{},
@@ -282,14 +300,14 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 					continue
 				}
 
-				existingMetric.histogram.sum = sum
+				existingMetric.histogram.sum = &sum
 			case strings.HasSuffix(field.Key, "_count"):
 				count, ok := SampleCount(field.Value)
 				if !ok {
 					continue
 				}
 
-				existingMetric.histogram.count = count
+				existingMetric.histogram.count = &count
 			default:
 				continue
 			}
@@ -298,7 +316,7 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 		case telegraf.Summary:
 			if existingMetric == nil {
 				existingMetric = &promMetric{
-					labels:  labels,
+					labels:  fieldLabels,
 					time:    m.Time(),
 					addTime: now,
 					summary: &summary{},
@@ -314,14 +332,14 @@ func (c *Collection) Add(m telegraf.Metric, now time.Time) {
 					continue
 				}
 
-				existingMetric.summary.sum = sum
+				existingMetric.summary.sum = &sum
 			case strings.HasSuffix(field.Key, "_count"):
 				count, ok := SampleCount(field.Value)
 				if !ok {
 					continue
 				}
 
-				existingMetric.summary.count = count
+				existingMetric.summary.count = &count
 			default:
 				quantileTag, ok := m.GetTag("quantile")
 				if !ok {
@@ -425,20 +443,20 @@ func (c *Collection) GetProto() []*dto.MetricFamily {
 
 	for _, entry := range c.GetEntries() {
 		mf := &dto.MetricFamily{
-			Name: proto.String(entry.family.name),
+			Name: new(entry.family.name),
 			Type: metricType(entry.family.typ),
 		}
 
 		if !c.config.CompactEncoding {
-			mf.Help = proto.String(helpString)
+			mf.Help = new(helpString)
 		}
 
 		for _, metric := range c.GetMetrics(entry) {
 			l := make([]*dto.LabelPair, 0, len(metric.labels))
 			for _, label := range metric.labels {
 				l = append(l, &dto.LabelPair{
-					Name:  proto.String(label.name),
-					Value: proto.String(label.value),
+					Name:  new(label.name),
+					Value: new(label.value),
 				})
 			}
 
@@ -447,43 +465,52 @@ func (c *Collection) GetProto() []*dto.MetricFamily {
 			}
 
 			if c.config.ExportTimestamp {
-				m.TimestampMs = proto.Int64(metric.time.UnixNano() / int64(time.Millisecond))
+				m.TimestampMs = new(metric.time.UnixNano() / int64(time.Millisecond))
 			}
 
 			switch entry.family.typ {
 			case telegraf.Gauge:
-				m.Gauge = &dto.Gauge{Value: proto.Float64(metric.scaler.value)}
+				m.Gauge = &dto.Gauge{Value: new(metric.scaler.value)}
 			case telegraf.Counter:
-				m.Counter = &dto.Counter{Value: proto.Float64(metric.scaler.value)}
+				m.Counter = &dto.Counter{Value: new(metric.scaler.value)}
 			case telegraf.Untyped:
-				m.Untyped = &dto.Untyped{Value: proto.Float64(metric.scaler.value)}
+				m.Untyped = &dto.Untyped{Value: new(metric.scaler.value)}
 			case telegraf.Histogram:
+				// The exposition format always carries the count and the
+				// sum, so a histogram without them cannot be exported
+				// without inventing values.
+				if metric.histogram.count == nil || metric.histogram.sum == nil {
+					continue
+				}
 				buckets := make([]*dto.Bucket, 0, len(metric.histogram.buckets))
 				for _, bucket := range metric.histogram.buckets {
 					buckets = append(buckets, &dto.Bucket{
-						UpperBound:      proto.Float64(bucket.bound),
-						CumulativeCount: proto.Uint64(bucket.count),
+						UpperBound:      new(bucket.bound),
+						CumulativeCount: new(bucket.count),
 					})
 				}
 
 				m.Histogram = &dto.Histogram{
 					Bucket:      buckets,
-					SampleCount: proto.Uint64(metric.histogram.count),
-					SampleSum:   proto.Float64(metric.histogram.sum),
+					SampleCount: metric.histogram.count,
+					SampleSum:   metric.histogram.sum,
 				}
 			case telegraf.Summary:
+				if metric.summary.count == nil || metric.summary.sum == nil {
+					continue
+				}
 				quantiles := make([]*dto.Quantile, 0, len(metric.summary.quantiles))
 				for _, quantile := range metric.summary.quantiles {
 					quantiles = append(quantiles, &dto.Quantile{
-						Quantile: proto.Float64(quantile.quantile),
-						Value:    proto.Float64(quantile.value),
+						Quantile: new(quantile.quantile),
+						Value:    new(quantile.value),
 					})
 				}
 
 				m.Summary = &dto.Summary{
 					Quantile:    quantiles,
-					SampleCount: proto.Uint64(metric.summary.count),
-					SampleSum:   proto.Float64(metric.summary.sum),
+					SampleCount: metric.summary.count,
+					SampleSum:   metric.summary.sum,
 				}
 			default:
 				panic("unknown telegraf.ValueType")
